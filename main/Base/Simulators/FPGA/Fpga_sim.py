@@ -5,11 +5,12 @@ import serial # UART communication to FPGA
 import time
 import datetime
 import os
+import mpmath as mp
 import sys
 #from main.Base.Simulators.FPGA.NTU_FPGA2.res.all_test import LP_MIXER_OUT, NS, Lm # convert Python numbers into bytes
 from ...qaoa_simulator_base import Sim_Base, CostsType, ParamType, TermsType
 from ...precomputation.numpy_vectorized import precompute_vectorized_cpu_parallel
-from ....parameter_utils import generate_mixer_sincos_fpga
+from ....parameter_utils import generate_mixer_sincos_fpga_mpmath, generate_mixer_sincos_fpga_numpy
 
 # the format of the data into the FPGa must match as: signed int64 little-endian Q3.61 fixed-point
 FPGA_DIR = os.path.dirname(os.path.abspath(__file__))     # also holds qaoa_sim.cpp
@@ -424,6 +425,7 @@ class FpgaDriver:
         if len(d) != 8:
             raise RuntimeError(f"Expected 8 bytes from FPGA, got {len(d)}")
         v = int.from_bytes(d, "little", signed=True)
+        self._last_word = v #raw Q3.61 word, kept by read_result in last_words
         return v / float(1 << self.FIX_N) # the two's-complement adjustment for signed Q3.61
     
     def _fetch_8Bytes(self):
@@ -457,10 +459,10 @@ class FpgaDriver:
         return False
 
 # ------------------------------ new fast_io load dta -------
-    def load_data(self, diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb):
+    def load_data(self, diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb, words=None):
         """Load the problem to the FPGA. With fast_io the same command stream is built, then
         sent in one write with redundant bytes removed (see _batch_bytes)."""
-        args = (diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb)
+        args = (diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb, words)
         if not self.fast_io:
             return self._send_load_commands(*args)
         same_cost = self.keep_cost and np.array_equal(diag_hamiltonian, getattr(self, "_last_cost", None))
@@ -522,7 +524,7 @@ class FpgaDriver:
 
 #---------------------------------
 
-    def _send_load_commands(self, diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb):
+    def _send_load_commands(self, diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb, words=None):
         """
         Load data to FPGA
         Args:
@@ -569,6 +571,23 @@ class FpgaDriver:
             fix_sv0_r =  self._float_to_fixed(sv0_real, f_bit=61) # Q3.61
             fix_sv0_i = self._float_to_fixed(sv0_imag, f_bit=61) # Q3.61
             fix_H = self._float_to_fixed(diag_hamiltonian, f_bit=59) # Q5.59
+
+            if words is not None:
+                # exact_words: H, gamma, cos, ans sin words rounded once from the exact values
+                H_w, g_w, c_w, s_w = ([int(x) for x in w] for w in words)
+                if len(H_w) != n_states or not (len(g_w) == len(c_w) == len(s_w) == p):
+                    raise ValueError ("exact words: worng lenghts")
+                fix_gamma_w = g_w + [fix_gamma_w[-1]]
+                fix_cosb_w = [c_w[0]] + c_w
+                fix_sinb_w = [s_w[0]] + s_w
+                fix_H = H_w
+                lo, hi = -(1 << (self.FIX_P - 1)), (1 << (self.FIX_P - 1)) - 1
+                if any(not lo <= x <= hi for x in fix_gamma_w + fix_cosb_w + fix_sinb_w + fix_H):
+                    raise ValueError("exact words: fixed-point overflow")
+                 # the words actually sent, one per layer (no padding), for the datapath reference
+            self.sent_words = {"H": fix_H, "gamma": fix_gamma_w[:p],
+                               "cos": fix_cosb_w[1:], "sin": fix_sinb_w[1:]}   
+
 
             self._send_opcode(self.OP_SEND8T); self._send_int64(self.BRAM_PARAMS) # send address for parameter block
             self._send_opcode(self.OP_MOV_T2A)
@@ -637,6 +656,7 @@ class FpgaDriver:
         print(f"Reading {n_states} state amplitudes from FPGA...")
         try:
             result = np.zeros(n_states, dtype=np.complex128)
+            words = np.zeros(2 * n_states, dtype=np.int64)   # raw Q3.61: real words, then imaginary
             
             # Read real parts sequentially (set address once, then INC)
             self._send_opcode(self.OP_SEND8T)
@@ -646,6 +666,7 @@ class FpgaDriver:
                 self._send_opcode(self.OP_READ_RAM2U)
                 self._send_opcode(self.OP_FETCH8U)
                 result[i] = self._fetch_fx64()  # real part only for now
+                words[i] = self._last_word
                 self._send_opcode(self.OP_INC_A)
             
             # Read imaginary parts sequentially
@@ -656,6 +677,7 @@ class FpgaDriver:
                 self._send_opcode(self.OP_READ_RAM2U)
                 self._send_opcode(self.OP_FETCH8U)
                 imag_part = self._fetch_fx64()
+                words[n_states + i] = self._last_word
                 result[i] = complex(result[i].real, imag_part)
                 self._send_opcode(self.OP_INC_A)
             print(f"✓ Read {n_states} amplitudes")
@@ -668,6 +690,7 @@ class FpgaDriver:
             self._send_opcode(self.OP_FETCH8U)
             self.counter = self._fetch_ui64()
             self.ctime = self.counter/self.BoardFrequency
+            self.last_words = words
             
 
             return result
@@ -682,7 +705,8 @@ class FpgaDriver:
         """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
         replies read at once, instead of one round trip per amplitude. Raises on a short read."""
         result = np.zeros(n_states, dtype=np.complex128)
-        for bank, scale in ((self.BRAM_STATE_REAL, 1), (self.BRAM_STATE_IMAG, 1j)):
+        words = np.zeros(2 * n_states, dtype=np.int64)       # raw Q3.61: real words, then imaginary
+        for half, (bank, scale) in enumerate(((self.BRAM_STATE_REAL, 1), (self.BRAM_STATE_IMAG, 1j))):
             self._send_opcode(self.OP_SEND8T)
             self._send_int64(bank)
             self._send_opcode(self.OP_MOV_T2A)
@@ -692,7 +716,10 @@ class FpgaDriver:
                 d = self.ser.read(8 * k)
                 if len(d) != 8 * k:
                     raise RuntimeError(f"expected {8 * k} bytes from the FPGA, got {len(d)}")
-                result[start:start + k] += scale * (np.frombuffer(d, dtype="<i8") / float(1 << self.FIX_N))
+                w = np.frombuffer(d, dtype="<i8")
+                words[half * n_states + start: half * n_states + start + k] = w
+                result[start:start + k] += scale * (w / float(1 << self.FIX_N))
+        self.last_words = words
         # cycle counter, as in read_result
         self._send_opcode(self.OP_SEND8T)
         self._send_int64(self.BRAM_COUNTER)
@@ -828,8 +855,34 @@ class FPGASimulator(Sim_Base):
         gamma_scaled = gammas * np.sqrt(S) / (np.pi * np.sqrt(2.0)) # scale to fit in Q6.58 range [-32, 32] (cover max 20 values with margin) max to 20 Qubits
 
         return H_scaled, gamma_scaled, S
-    
 
+    @staticmethod
+    def _exact_H_words(H, prec=128):
+        """Q5.59 words of H / sqrt(2S), rounded once from the exact value. Returns (words, S)."""
+        H = np.asarray(H, dtype=np.float64)
+        S = float(np.max(np.abs(H)))
+        with mp.workprec(prec):
+            k = mp.ldexp(1, FpgaDriver.FRAC_H)
+            if S:
+                k /= mp.sqrt(2 * mp.mpf(S))
+                words = [int(mp.nint(mp.mpf(float(h)) * k)) for h in H]
+        return words, S
+
+    @staticmethod
+    def _exact_param_words(gammas, betas, S, prec=128):
+        """Q6.58 words of gamma*sqrt(S)/(pi*sqrt 2) and Q3.61 words of cos(beta), sin(beta),
+        each rounded once from the exact value."""
+        with mp.workprec(prec):
+            k = mp.ldexp(1, FpgaDriver.FRAC_G)    
+            if S:
+                k *= mp.sqrt(mp.mpf(S)) / (mp.pi * mp.sqrt(2))
+            g_w = [int(mp.nint(mp.mpf(float(g)) * k)) for g in gammas]
+            b = [mp.mpf(float(x)) for x in betas]
+            c_w = [int(mp.nint(mp.ldexp(mp.cos(x), FpgaDriver.FRAC_Q361))) for x in b]
+            s_w = [int(mp.nint(mp.ldexp(mp.sin(x), FpgaDriver.FRAC_Q361))) for x in b]
+        return g_w, c_w, s_w
+    
+    
     
     def simulate_qaoa(
         self,
@@ -855,11 +908,21 @@ class FPGASimulator(Sim_Base):
             sv0_re.append(sv0[i].real)
             sv0_im.append(sv0[i].imag)
 
-        cosb_0, sinb_0 = generate_mixer_sincos_fpga(betas, p)
+        cosb_0, sinb_0 = generate_mixer_sincos_fpga_mpmath(betas, p)
         assert len(cosb_0) == p and len(sinb_0) == p, "cosb and sinb must have length p"
 
         # normalise _hc_diag to fit sign Q5.59 and  new_gamma is in Q6.58]
         H_scaled , gamma_scaled, S = self._scale_H_gamma(self._hc_diag, gammas) # H_send in [-1,1]
+
+        # exact_words option: build the words in mpmath (H words cached, they depend only on the costs)
+        words = None
+        if self.fpga_config.get("exact_words", False):
+            catched = getattr(self, "_H_words_catch", None)
+            if catched is None or not np.array_equal(catched[0], self._hc_diag):
+                H_w, S_w = self._exact_H_words(self._hc_diag)
+                self._H_words_cache = (np.array(self._hc_diag, copy=True), H_w, S_w)
+            _, H_w, S_w = self._H_words_cache
+            words = (H_w, *self._exact_param_words(gammas, betas, S_w))
 
      # sv0 , gamma, bet, and hc_diag are avalilable here in list of array format
         try:
@@ -873,7 +936,7 @@ class FPGASimulator(Sim_Base):
             # host-side time of each step, in seconds (the board's own time is get_duration_time)
             self.timings = {}
             t0 = time.perf_counter()
-            success = self.fpga.load_data(H_scaled, sv0_re, sv0_im, gamma_scaled, cosb_0, sinb_0)
+            success = self.fpga.load_data(H_scaled, sv0_re, sv0_im, gamma_scaled, cosb_0, sinb_0, words=words)
             self.timings["load_data"] = time.perf_counter() - t0
             if not success:
                 raise RuntimeError("Failed to load data to FPGA")  
