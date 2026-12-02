@@ -175,7 +175,7 @@ def make_evaluator(args, G, eps, sv0):
         return obj, evaluate
 
     config = {"port": args.port, "baudrate": 115200, "max_qubits": 20,
-              "fast_io": args.fast_io, "keep_cost": args.optimise}    # cost diagonal sent once
+              "fast_io": args.fast_io, "keep_cost": args.optimise, "exact_words": args.exact_words}    # cost diagonal sent once
     with quiet():
         obj = get_qaoa_objective(N=len(eps).bit_length() - 1, G=G, simulator="fpga",
                                  precomputed_diagonal_hamiltonian=None if G is not None else eps,
@@ -198,6 +198,7 @@ def make_evaluator(args, G, eps, sv0):
             "counter": sim.fpga.counter, "T_run_s": T_run, "t_load_s": sim.timings["load_data"],
             "t_exec_s": sim.timings["execute"], "t_read_s": sim.timings["read_result"],
             "t_eval_s": t_eval, "t_io_s": t_eval - T_run, "model_cycles": sim.fpga.predicted_cycles()}
+    evaluate.sim = sim # # single_runs saves the words sent and read back
     return obj, evaluate
 
 
@@ -310,9 +311,17 @@ def single_runs(args, evaluate, eps, sv0, gammas, betas, G, folder):
                         "---------------------------------------\n"
                         f"FPGA time: {row['T_run_s']}\nNQ: {n}\nNP: {p}\nNS: {1 << n}\nMAE: {row['mae']:.4e}\n")
         show_run(row, r, args.repeats, maxcut)
+    words = {}
+    sim = getattr(evaluate, "sim", None)
+    if sim is not None:
+        sent = getattr(sim.fpga, "sent_words", None) or {}
+        words = {f"sent_{k}": np.array(v, dtype=np.int64) for k, v in sent.items()}
+        if getattr(sim.fpga, "last_words", None) is not None:
+            words["words_fpga"] = np.asarray(sim.fpga.last_words, dtype=np.int64)
+        words["input_words"] = np.array("mpmath" if args.exact_words else "fp64")
     np.savez(folder / "data.npz", eps=eps, sv0=sv0, gammas=gammas, betas=betas,
              **{"state_aer" if aer else "state_fpga": state}, state_cpp=ref,
-             edges=np.array(list(G.edges())) if maxcut else np.zeros((0, 2)))
+             edges=np.array(list(G.edges())) if maxcut else np.zeros((0, 2)), **words)
 
 
 def optimise(args, evaluate, eps, sv0, maxcut, folder):
@@ -381,6 +390,8 @@ def main():
     ap.add_argument("--seed", type=int, default=1, help="optimiser starting point")
     ap.add_argument("--verbose", action="store_true", help="show the driver's messages on screen")
     ap.add_argument("--fast-io", action="store_true", help="the driver's fast_io option")
+    ap.add_argument("--exact-words", action="store_true",
+                    help="form the H, gamma, cos and sin words in mpmath instead of FP64")
     ap.add_argument("--sim", choices=["fpga", "aer"], default="fpga", help="aer: Qiskit Aer (CPU), no board")
     args = ap.parse_args()
 

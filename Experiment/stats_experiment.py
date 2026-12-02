@@ -29,7 +29,7 @@ JOB OPTIONS (the lists inside the RUN_* blocks; one list = one qaoa_experiment.p
                 Single runs only (not with --optimise).
 
   Graph (only with --mode graph):
-  --graph       "regular" (default), "complete", "erdos"(Erdős–Rényi random graph) or "file"(load graph)
+  --graph       "regular" (default), "complete", "erdos" or "file"
   --degree      regular only, integer (default 3). Needs 0 <= degree < NQ and NQ*degree even,
                 e.g. degree 3 needs an even NQ.
   --graph-seed  regular and erdos, integer (default 1): which random graph.
@@ -45,9 +45,11 @@ JOB OPTIONS (the lists inside the RUN_* blocks; one list = one qaoa_experiment.p
   --seed        integer (default 1): COBYLA's starting point.
 
   Set by this script, do not put them in a job: --port, --note, --fast-io, --sim.
-  For a debug run add "--verbose" to a job: 
+  For a debug run add "--verbose" to a job: the driver's messages go to the screen
+  instead of driver.log.
 
 CHECKS THAT STOP A JOB (it is listed as FAILED at the end; the other jobs still run)
+  NQ > 18 on the FPGA; max|cost| >= 512 (does not fit the driver's Q5.59 scaling);
   SIM = "aer" with --mode random; the board does not answer on PORT; a results CSV whose
   columns differ from the ones this code writes.
 
@@ -64,14 +66,15 @@ SHOW_RESULTS = HERE / "show_results.py"
 
 # ---------------------------------------------------------------- settings
 PORT = "COM6"
-NOTE = ("FTDI latency timer 1 ms; board <TR5-5SGXEABN3F4513YY>; bitstream GOLDEN_TOP; "
-        f"run at {time.strftime('%Y-%m-%d %H:%M:%S')}")
-SIM = "aer"            # "fpga", or "aer" (Qiskit Aer on the CPU; Max-Cut jobs only, no board needed)
+NOTE = ("FTDI latency timer 1 ms; board <TR5-5SGXEABN3F4513YY>; bitstream GOLDEN_TOP; "  f"run on {time.strftime('%Y-%m-%d %H:%M:%S')}")
+SIM = "fpga"            # "fpga", or "aer" (Qiskit Aer on the CPU; Max-Cut jobs only, no board needed)
 FAST_IO = True          # FPGA only: the driver's fast_io option (same commands, sent in blocks)
+EXACT_WORDS = True      # FPGA only: the driver's exact_words option (no Q3.61 scaling, raw words)#
 
 RUN_TIMING = False      # random-problem jobs are skipped with Aer anyway (for FPGA only)
 RUN_MAXCUT = False       # Max-Cut graphs: FPGA vs C++ accuracy
-RUN_OPTIMISE = True    # COBYLA with the FPGA in the loop
+RUN_ACCURACY = True    # Accuracy tests: FPGA vs C++ accuracy
+RUN_OPTIMISE = False    # COBYLA with the FPGA in the loop
 
 # Max-Cut graph used by RUN_MAXCUT and RUN_OPTIMISE ("regular", "complete", "erdos" or "file")
 GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
@@ -80,10 +83,10 @@ GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
 jobs = []
 if RUN_TIMING:                                    # only for the FPGA
     # about 2.5 h with the 1 ms latency timer
-    for NQ in range(6, 16):
-        jobs.append(["--mode", "random", "--NQ", NQ, "--Np", 1])
+    for NQ, NP in [(4,1), (12, 32)]:
+            jobs.append(["--mode", "random", "--NQ", NQ, "--Np", NP, "--exact-words"])
     # earlier timing jobs:
-        #for NQ in [10, 14]: for NP in [2, 8, 16, 32]: ["--mode", "random", "--NQ", NQ, "--Np", NP, "--repeats", 5]
+    # for NQ in [10, 14]: for NP in [2, 8, 16, 32]: ["--mode", "random", "--NQ", NQ, "--Np", NP, "--repeats", 5]
     # ["--mode", "random", "--NQ", 16, "--Np", 1, "--repeats", 4]     (5 runs at n = 16 in total)
     # ["--mode", "random", "--NQ", 16, "--Np", 32]                    (the 111.6 ms point again)
 
@@ -99,6 +102,18 @@ if RUN_OPTIMISE:
                 jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP,
                              "--optimise", "--budget", 20, "--seed", seed])
 
+if RUN_ACCURACY:
+    for NQ in range(2, 16):
+        jobs.append(["--mode", "random", "--NQ", NQ, "--Np", 1])
+    for NP in (8, 16):
+        jobs.append(["--mode", "random", "--NQ", 16, "--Np", NP])
+    for NQ in (8, 12, 14, 16):
+        jobs.append(["--mode", "random", "--NQ", NQ, "--Np", 32] + (["--repeats", 2] if NQ == 16 else []))
+    for NQ in (4, 10, 12, 16):
+        for NP in (1, 8, 16, 32):
+            jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP]
+                        + (["--repeats", 2] if (NQ, NP) == (16, 32) else []))
+
 if SIM == "aer":        # Aer needs a graph; single runs get 5 repeats for the spread of the time
     jobs = [j + ["--sim", "aer"] + ([] if "--optimise" in j else ["--repeats", 5])
             for j in jobs if j[:2] == ["--mode", "graph"]]
@@ -113,6 +128,8 @@ for k, job in enumerate(jobs, 1):
     cmd = [sys.executable, str(QAOA_EXPERIMENT), "--port", PORT, "--note", NOTE, *map(str, job)]
     if FAST_IO and SIM == "fpga":
         cmd.append("--fast-io")
+    if EXACT_WORDS and SIM == "fpga":
+        cmd.append("--exact-words")
     if subprocess.run(cmd).returncode != 0:
         failed.append(" ".join(map(str, job)))
 
