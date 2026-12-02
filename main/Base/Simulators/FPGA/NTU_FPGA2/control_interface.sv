@@ -66,7 +66,6 @@ module control_interface#(
     // Interface for testing, not core 
     //------------------------------------------------------------------------
     input wire [15:0] rS, // status of qaoa system.
-    output reg [23:0] CMD
 );
 
 //============================================================================
@@ -113,7 +112,6 @@ localparam OP_INC_A     = 8'd84;    // rA = rA + 1 (64-bit fixed, 1 cycles)
 //-------------------- Memory Operations 
 localparam OP_WRITE_T2RAM = 8'd111;  // Write rT to BRAM[rA]
 localparam OP_READ_RAM2U  = 8'd112;  // Read BRAM[rA] → rU
-localparam OP_SEND_CMD    = 8'd118;  // send: 0, Res: 0. see qa_INIT, qa_WAIT, qa_RUN in qaoa_system.sv
 localparam OP_WRITE_T2_AG = 8'd119;  // rT -> ag_Param_out, rA -> ag_addr_Param
 
 //---------------------  SUB-STATE DEFINITIONS (Fetch, Store) --------------
@@ -203,7 +201,6 @@ reg [P-1:0] rU;                // Address register (TX data)
 
 logic [P-1:0] n_rA, n_rB, n_rT, n_rU;      //Next values
 
-logic [23:0] n_CMD;
 
 //------------------------ Arithmetic Unit Inputs/Outputs
 
@@ -285,7 +282,6 @@ always_comb begin: main_StateBlock
       n_w_req = '0;                       // Default: no BRAM write request
       n_ci_addr = rA;                      // BRAM write address = rA
       n_w_data = rT;                      // BRAM write data = rT
-      n_CMD = 'd0;    
       n_rA = rA;                          // Keep register A value
       n_rB = rB;                          // Keep register B value
       n_rT = rT;                          // Keep temporary register
@@ -393,14 +389,9 @@ always_comb begin: main_StateBlock
                   n_state = s_WRITE_REG;
                   n_writeReg = WRITE_S2U;
             end
-		OP_MOV_Info2U: begin
+			OP_MOV_Info2U: begin
                   n_state = s_WRITE_REG;
                   n_writeReg = WRITE_Info2U;
-            end
-            OP_SEND_CMD: begin 
-                  n_CMD[23] = 1;
-                  n_CMD[7:0] = rT[7:0];
-                  n_state = s_IDLE;
             end
             
             //--------------------------------------------------------------------
@@ -627,7 +618,6 @@ always @(posedge CLK) begin
             fetchState <= '0;
             storeState <= '0;
             opa_c_wait <= '0;
-            CMD <= '0;
             
             ag_addr_Param <= '1;
             ag_Param <= '1;
@@ -650,7 +640,6 @@ always @(posedge CLK) begin
             rB <= n_rB;
             rT <= n_rT;
             rU <= n_rU;
-            CMD <= n_CMD;
             
             // State machine registers
             state <= n_state;            // Update main state

@@ -49,13 +49,14 @@ module qaoa_system2#(
     //------------------------------------------------------------------------
     // COMMAND INTERFACE (among Control Interface and addr_gen)
     //------------------------------------------------------------------------
-    input [23:0]  r_CMD, // 
-    output f_run_Computation_out, 
-    input f_L1Computation_in, 
     input [1:0] mixSwitch_in, 
     input enPipe_in,
     input enCostF_in,
-    input [23:0] en_Inits_in,
+	input incAddrParam_in;
+    input [2:0] wen_param_in;
+	input [7:0] cmd_in; 
+    input [NM-1:0] swapped_cAddr_in,  // Address INTERFACE (FOR MIXER,
+    input [NM-1:0] cAddrCF_in, // Address INTERFACE (FOR COST FUNCTION GEN)
     //------------------------------------------------------------------------
     // MEMORY INTERFACE from Control Interface
     //------------------------------------------------------------------------
@@ -87,6 +88,13 @@ module qaoa_system2#(
     input [NM:0] mix_info_res,
 
     //------------------------------------------------------------------------
+    // Expectation module interface
+    //------------------------------------------------------------------------
+
+    input [P-1:0] r_exp_in,
+	output reg [1:0] s_exp_out;
+
+    //------------------------------------------------------------------------
     // COST HAMILTONIAN INTERFACE
     //------------------------------------------------------------------------
     output reg [P-1:0] gamma, // cos gamma - γ parameter
@@ -95,11 +103,6 @@ module qaoa_system2#(
     input [P-1:0] Hr_res,
     input [P-1:0] Hi_res,
     
-    //------------------------------------------------------------------------
-    // Address INTERFACE (FOR MIXER, and COST FUNCTION GEN)
-    //------------------------------------------------------------------------
-    input wire  [NM-1:0] swapped_cAddr_in,
-    input wire  [NM-1:0] cAddrCF_in,
     //------------------------------------------------------------------------
     //BRAM ARRAY INTERFACE (3 banks + 1 general bank)
     //------------------------------------------------------------------------
@@ -127,9 +130,9 @@ module qaoa_system2#(
 // QAOA State Machine States
 //----------------------------------------------------------------------------
 localparam qa_WAIT  = 8'h1;   // Waiting for command from ntu_smachine
-localparam qa_RUN   = 8'h2;   // Running QAOA layer initialization
-localparam qa_RUNB1 = 8'h4;   // Executing mixer operation
-localparam qa_RUNC  = 8'h8;   // Executing mixer operation
+localparam qa_PREPARE   = 8'h2;   // Running QAOA layer initialization
+localparam qa_COMPUTE  = 8'h8;   // Executing mixer operation
+localparam qa_INITIALIZE  = 8'h10;   // Executing mixer operation
 
 localparam W_REQ_BASE = NM + 8;
 localparam LATENCY_BRAM = L_BRAM_R + 1; // need to add 1, for output register inside this block
@@ -137,19 +140,14 @@ localparam LATENCY_BRAM = L_BRAM_R + 1; // need to add 1, for output register in
 // INTERNAL REGISTERS & SIGNALS
 //============================================================================
 reg [15:0] StatusL;      // Read data valid
-
-//----------------------------------------------------------------------------
-// Main State Machine
-//----------------------------------------------------------------------------
-reg [7:0] cmd;                // Current command state
-reg [7:0] cmd0;                // Current command state
-reg [7:0] cmd1;                // Current command state
-reg [7:0] cmdL;                // Current command state
-logic [7:0] n_cmd;            // Next command state
- 
-reg f_run_Computation;
-logic n_f_run_Computation;
-assign f_run_Computation_out = f_run_Computation;
+reg [1:0] mixSwitch, 
+reg enPipe,
+reg enCostF,
+reg incAddrParam;
+reg [2:0] wen_param;
+reg [7:0] cmd; 
+reg [NM-1:0] swapped_cAddr,  // Address INTERFACE (FOR MIXER,
+reg [NM-1:0] cAddrCF, // Address INTERFACE (FOR COST FUNCTION GEN)
 //----------------------------------------------------------------------------
 // BRAM Access Registers (from ntu_smachine)
 //----------------------------------------------------------------------------
@@ -226,11 +224,17 @@ logic [NBRAM-1:0] n_bram_sI_wen;          // Next write enables
 logic [NBRAM-1:0] n_bram_H_wen;          // Next write enables
 logic n_bram_G_wen;          // Next write enables
 
+reg [P-1:0] pInit_r;          // Test register for debug reads/writes
+reg [P-1:0] pInit_i;          // Test register for debug reads/writes
+logic [P-1:0] n_pInit_r;      // Next test register value
+logic [P-1:0] n_pInit_i;      // Next test register value
 //----------------------------------------------------------------------------
 // Test/Debug Register
 //----------------------------------------------------------------------------
 reg [P-1:0] testReg;          // Test register for debug reads/writes
 logic [P-1:0] n_testReg;      // Next test register value
+
+reg [P-1:0] r_exp,
 
 always_comb begin: memorySwitchingBlock
 
@@ -256,8 +260,7 @@ always_comb begin: memorySwitchingBlock
     n_bram_sI_data_w = bram_sI_data_w;        // Keep write data
     n_bram_H_data_w = bram_H_data_w;        // Keep write data
     n_bram_G_data_w = bram_G_data_w;        // Keep write data
-    n_bram_reqQ = '0;                  // No new BRAM request
-    n_cmd = cmd0;                        // Keep current command
+    n_bram_reqQ = '0;                    // No new BRAM request
 
     n_mix_info = 'd0;                       // Clear mixer info
     n_mix_ar = 'd0;                         // Clear mixer real input
@@ -282,20 +285,10 @@ always_comb begin: memorySwitchingBlock
     n_P5pointer = P5pointer;
     // read cosb, sinb, gamma, at the beginning of the first 
     // request cos(beta)
-    if(en_Inits_in[0] || en_Inits_in[1] || en_Inits_in[2]) begin 
+    if(incAddrParam) begin 
         n_P5pointer = P5pointer + 1;
     end
 
-    if(en_Inits_in[LATENCY_BRAM]) begin
-        nb_cosb = bram_G_data_r; // store to temporal buffer of cosb, later written to cosb itself.
-    end
-    if(en_Inits_in[LATENCY_BRAM+1]) begin
-        // write to sinb
-        nb_sinb = bram_G_data_r; // store to temporal buffer
-    end
-    if(en_Inits_in[LATENCY_BRAM+2]) begin 
-        nb_gamma = bram_G_data_r;
-    end
     //------------------------------------------------------------------------
     // MAIN STATE MACHINE
     //------------------------------------------------------------------------
@@ -341,6 +334,18 @@ always_comb begin: memorySwitchingBlock
             n_r_vd = bram_reqR[NM+3];
             n_r_data = bram_sI_data_r[0];
         end 
+        64: begin // get real part of initial state
+            n_r_data = pInit_r;
+            n_r_vd = 1;
+        end
+        66: begin  // get imaginary part of initial state
+            n_r_data = pInit_i;
+            n_r_vd = 1;
+        end
+		67: begin // get expectation
+            n_r_data = r_exp;
+            n_r_vd = 1;
+		end
         default: begin 
             n_r_vd = r_req;
             n_r_data = testReg; // send counter.
@@ -378,6 +383,12 @@ always_comb begin: memorySwitchingBlock
                 n_bram_sI_data_w[0] = w_data;
                 n_bram_sI_wen[0] = 1;
             end 
+            64: begin 
+                n_pInit_r = w_data;
+            end
+            65: begin 
+                n_pInit_i = w_data;
+            end
             default: begin 
                 n_testReg = w_data;
             end
@@ -385,24 +396,31 @@ always_comb begin: memorySwitchingBlock
         end
     end
     // initialize. Start at the next clock.
-    qa_RUN: begin
-        n_f_run_Computation = 1;
-        n_cmd = qa_RUNC;
+    qa_PREPARE: begin
         n_P5pointer = 0;
         n_CompCounter = 0;
     end
+    qa_INITIALIZE: begin 
+        n_bram_s_addr_w[0] = cAddrCF; // done at the same time of the first cost function operator. slitely fast timing of writing because this process does not need read latency of BRAM.
+        n_bram_sR_data_w[0] = pInit_r;
+        n_bram_sI_data_w[0] = pInit_i;
+        n_bram_sR_wen[0] = 1;
+        n_bram_sI_wen[0] = 1;
+    end
     // qa_RUN: Apply cost Hamiltonian and check layer completion
     //========================================================================
-    qa_RUNC: begin
-         // --------------------------------------------
+    qa_COMPUTE: begin
+        // --------------------------------------------
         // Memory access part.
         // Index generator to BRAM. Index generator input is defined in n_bs_info_in.
         // --------------------------------------------
-        n_bram_H_addr[0] = cAddrCF_in; // addressing for cost function generation
-        n_bram_s_addr_r[0] = swapped_cAddr_in;
-        n_bram_reqQ[NM-1:0] = swapped_cAddr_in; // pass address, for storation after mixer.
+        n_bram_H_addr[0] = cAddrCF; // addressing for cost function generation
+        n_bram_s_addr_r[0] = swapped_cAddr;
+        n_bram_reqQ[NM-1:0] = swapped_cAddr; // pass address, for storation after mixer.
         n_bram_G_addr = P5pointer[NG-1:0];
-        n_CompCounter = CompCounter + 1;
+		n_bram_reqQ[NM+:3] = wen_param; // for cosb, sinb, gamma
+		n_bram_reqQ[NM+3+:2] = s_exp;   // enable expectation culculation.
+
         // --------------------------------------------
         // BRAM data to each arithmetric block
         // --------------------------------------------
@@ -412,36 +430,47 @@ always_comb begin: memorySwitchingBlock
         n_mix_ai = bram_sI_data_r[0];
         n_mix_info[NM-1:0] = bram_reqR[NM-1:0];
         n_mix_info[NM] = bram_infoAO[0]; // contains write enable.
+		n_s_exp_out = bram_reqR[NM+3+:2];
 
+    	if(bram_reqR[NM+0]) begin
+    	    nb_cosb = bram_G_data_r; // store to temporal buffer of cosb, later written to cosb itself.
+    	end
+    	if(bram_reqR[NM+1]) begin
+    	    // write to sinb
+    	    nb_sinb = bram_G_data_r; // store to temporal buffer
+    	end
+    	if(bram_reqR[NM+2]) begin 
+    	    nb_gamma = bram_G_data_r;
+    	end
         // --------------------------------------------
         // Write back output of arithmetric block to BRAM
         // Output from cost function gen is directly supplied to mixer block, see n_bs_info_in part in always_comb computingBlock.
         // --------------------------------------------
+
         n_bram_s_addr_w[0] = mix_info_res[NM-1:0];
         n_bram_sR_data_w[0] = mix_ar_res;
         n_bram_sI_data_w[0] = mix_ai_res;
         n_bram_sR_wen[0] = mix_info_res[NM];
         n_bram_sI_wen[0] = mix_info_res[NM];
+
         // !! remove bswap chain from pipeline. No need to include addressing latency. ok 20260429
         // !! any number of pipeline for addressing is possible!.
         // !! include enCostF in bs information chain.
-        if(enCostF_in) begin  
+        if(enCostF) begin  
             n_bram_cosbQ = Hr_res; // provided to mixer, pipe line of n_bram_reqQcosb consists of  bit swap  and memory access latency.
             n_bram_sinbQ = Hi_res; // provided to mixer
             n_bram_gammaQ = gamma; // keep the old value
         end 
 
-        n_bram_infoAQ[0] = enPipe_in; // enable write back the result
-        n_bram_infoAQ[1] = mixSwitch_in[0]; // 0 for cost
-        n_bram_infoAQ[2] = mixSwitch_in[1]; // 0 for cost
+        n_bram_infoAQ[0] = enPipe; // enable write back the result
+        n_bram_infoAQ[1] = mixSwitch[0]; // 0 for cost
+        n_bram_infoAQ[2] = mixSwitch[1]; // 0 for cost
 
-        if(f_L1Computation_in) begin 
-            n_cmd = qa_WAIT;
-            n_f_run_Computation = 0;
-        end
+		// Auxilial information
+        n_CompCounter = CompCounter + 1;
     end
-	 default: begin
-	 end
+	default: begin
+	end
     endcase
     
 end
@@ -456,7 +485,7 @@ always@(posedge CLK) begin
     // RESET: Initialize all registers
     //------------------------------------------------------------------------
     
-    if(RST)begin
+    if(RST) begin
         // BRAM interface
         r_data <= '0;
         r_req <= '0;
@@ -465,8 +494,6 @@ always@(posedge CLK) begin
         w_req <= '0;
         r_vd <= '0;
 
-        // State machine
-        cmd0 <= qa_WAIT;
         // Counters
         P5pointer <= '0;
             
@@ -477,29 +504,12 @@ always@(posedge CLK) begin
         // Debug
         testReg <= 'd175;
         // Configuration
-        mix_switch <= 'd0;
-        bram_G_wen <= 'd0;
-        bram_H_wen <= 'd0;
-        bram_sR_wen <= 'd0;
-        bram_sI_wen <= 'd0;
-
-        f_run_Computation <= 'd0;
-        // initialize with invalid values.
 
     end
 
     // NORMAL OPERATION: Update registers
     //------------------------------------------------------------------------
     else begin
-        //--------------------------------------------------------------------
-        // Command Override (from ntu_smachine via r_CMD)
-        //--------------------------------------------------------------------
-        if(r_CMD[23]) begin
-            cmd0 <= r_CMD[7:0]; // FIXED: Non-blocking assignment
-        end
-        else begin
-            cmd0 <= n_cmd;
-        end
         //--------------------------------------------------------------------
         // Update All Registers
         //--------------------------------------------------------------------
@@ -521,7 +531,6 @@ always@(posedge CLK) begin
         b_gamma <= nb_gamma;
         // en_CostF = 1, after finish cost generation. Do not use global timing, because
         // need to be disscussed more in detail.
-        f_run_Computation <= n_f_run_Computation;
         testReg <= n_testReg;
         
     end
@@ -529,6 +538,8 @@ always@(posedge CLK) begin
     cosb <= n_cosb;
     sinb <= n_sinb;
     gamma <= n_gamma; 
+    pInit_r <= n_pInit_r;
+    pInit_i <= n_pInit_i;
     
     // QAOA parameters
     // Mixer interface
@@ -552,16 +563,22 @@ always@(posedge CLK) begin
     bram_H_data_w <= n_bram_H_data_w;
     bram_G_data_w <= n_bram_G_data_w;
     
+    enPipe <= enPipe_in;
+    enCostF <= enCostF_in;
+    incAddrParam <= incAddrParam_in;
+    wen_param <= wen_param_in;
+    cmd <= cmd_in;
+    swapped_cAddr <= swapped_cAddr_in; 
+    cAddrCF <= cAddrCF_in;
+
+    r_exp <= r_exp_in;
+
     // Debug
-    StatusL[7:0] <= n_cmd[7:0];
-    StatusL[8] <= f_run_Computation;
+    StatusL[7:0] <= cmd_in[7:0];
     StatusL[15:9] <= 7'(P5pointer);
     Status <= StatusL;
     CompCounter <= n_CompCounter;
 
-    cmd1 <= cmd0;
-    cmdL <= cmd1;
-    cmd <= cmdL;
     // BRAM request pipeline (3-stage delay for timing)
     
     bram_reqP[0] <= {n_bram_infoAQ, n_bram_sinbQ, n_bram_cosbQ, n_bram_gammaQ, n_bram_reqQ};

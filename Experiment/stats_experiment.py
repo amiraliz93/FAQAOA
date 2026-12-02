@@ -80,10 +80,10 @@ GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
 jobs = []
 if RUN_TIMING:                                    # only for the FPGA
     # about 2.5 h with the 1 ms latency timer
-    for NQ in range(17, 18):
+    for NQ in range(6, 16):
         jobs.append(["--mode", "random", "--NQ", NQ, "--Np", 1])
     # earlier timing jobs:
-    # for NQ in [10, 14]: for NP in [2, 8, 16, 32]: ["--mode", "random", "--NQ", NQ, "--Np", NP, "--repeats", 5]
+        #for NQ in [10, 14]: for NP in [2, 8, 16, 32]: ["--mode", "random", "--NQ", NQ, "--Np", NP, "--repeats", 5]
     # ["--mode", "random", "--NQ", 16, "--Np", 1, "--repeats", 4]     (5 runs at n = 16 in total)
     # ["--mode", "random", "--NQ", 16, "--Np", 32]                    (the 111.6 ms point again)
 
