@@ -112,11 +112,11 @@ control_interface #(.P(P), .NM(NM)) CI
 mExpectation #(.P(P)) iExpectation
 (
    .CLK(CLK),   // input
-   .s_in(s_exp),   // input
-   .p_r(p_ar),  // input
-   .p_i(p_ai),  // input
+   .mode(s_exp),   // input
+   .pr(p_ar),  // input
+   .pi(p_ai),  // input
    .H(HGC),     // input
-   .r_out(r_exp)    // output register
+   .q(r_exp)    // output register
 );
 
 regPipeline  #(.W_INFO($bits(ag_CI_wire)), .NPipe(2)) P_ci_addr (

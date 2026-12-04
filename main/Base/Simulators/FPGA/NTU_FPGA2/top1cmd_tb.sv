@@ -28,6 +28,7 @@ localparam CMD_WAIT        = CLOCKWIDTH*20;
 localparam TIME_WAIT_TB    = CLOCKWIDTH*50;
 localparam TIME_WAIT_QAOA  = CLOCKWIDTH*100;
 localparam N_MAX_WAIT      = 512;
+localparam HOST_WAIT = 254;
 // we need transmitter and receiver to tset state machine (ntu_smachine)
 top1 top 
 (
@@ -49,33 +50,8 @@ begin
 end
 
 `include "all_test_cmd.sv"  // The contents of the file will be expanded here.
+`include "parameters.svh"  // The contents of the file will be expanded here.
 //`include "new_test_cmd.sv"
-localparam OP_NONE = 0; // Send: 1, Res: 0.
-localparam OP_SEND1T = 1; // Send: 0, Res: 1.
-localparam OP_SEND8T = 2; // Send: 0, Res: 1.
-localparam OP_MOV_T2A = 3; // Send: 1, Res: 0.
-localparam OP_MOV_T2B = 4; // Send: 1, Res: 0.
-localparam OP_MOV_A2U = 5; // Send: 1, Res: 0.
-localparam OP_MOV_A2B = 6; // Send: 0, Res: 1.
-localparam OP_MOV_Info2U = 8'd7;   // send firmware version info
-localparam OP_MOV_S2U    = 8'd8;   // status value to rU.
-localparam OP_FETCH1U = 60; // Send: 0, Res: 8.
-localparam OP_FETCH8U = 61; // Send: 0, Res: 8.
-localparam OP_ADD_B2A = 80; // Send: 0, Res: 0.
-localparam OP_MUL_B2A = 81; // Send: 0, Res: 0.
-localparam OP_ADDFP_B2A = 82; // Send: 0, Res: 0.
-localparam OP_MULFP_B2A = 83; // Send: 0, Res: 0.
-localparam OP_INC_A = 84; // Send: 0, Res: 0.
-localparam OP_WRITE_T2RAM = 111; // Send: 0, Res: 0.
-localparam OP_READ_RAM2U = 112; // Send: 0, Res: 0.
-localparam OP_SEND_CMD = 118; // Send: 0, Res: 0. see qa_INIT, qa_WAIT, qa_RUN in qaoa_system.sv
-localparam HOST_WAIT  = 254;  // 
-
-localparam qa_WAIT = 1;
-localparam qa_RUN = 2;
-localparam qa_MIXER = 4;
-localparam qa_COST = 8;
-localparam qa_INIT = 16;
 
 integer fd;
 reg [63:0] fp64;
@@ -126,7 +102,7 @@ initial begin
 
       for (i = 0; i <ND ; i = i + 1) begin
             tx_data_in <= data_array[i];
-            // $fdisplay(fd, "Processing %d -th, data= %d", i, data_array[i]);
+            $fdisplay(fd, "Processing %d -th, data= %d", i, data_array[i]);
             if(txCount != 0) begin 
                   // need to wait until the data flushed.
                   tx_dv <= 1;

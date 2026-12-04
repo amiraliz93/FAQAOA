@@ -44,32 +44,32 @@ module qaoa_system2#(
     //------------------------------------------------------------------------
     // CLOCK AND RESET
     //------------------------------------------------------------------------
-    input  CLK,     // system clock
-    input  RST,     // Active-high reset
+    input wire  CLK,     // system clock
+    input wire  RST,     // Active-high reset
     //------------------------------------------------------------------------
     // COMMAND INTERFACE (among Control Interface and addr_gen)
     //------------------------------------------------------------------------
-    input [1:0] mixSwitch_in, 
-    input enPipe_in,
-    input enCostF_in,
-	input incAddrParam_in,
-    input [2:0] wen_param_in,
-    input [7:0] cmd_in,
-    input [NM-1:0] swapped_cAddr_in,  // Address INTERFACE (FOR MIXER,
-    input [NM-1:0] cAddrCF_in, // Address INTERFACE (FOR COST FUNCTION GEN)
-    input [1:0] s_exp_in,
+    input wire [1:0] mixSwitch_in, 
+    input wire enPipe_in,
+    input wire enCostF_in,
+	input wire incAddrParam_in,
+    input wire [2:0] wen_param_in,
+    input wire [7:0] cmd_in,
+    input wire [NM-1:0] swapped_cAddr_in,  // Address INTERFACE (FOR MIXER,
+    input wire [NM-1:0] cAddrCF_in, // Address INTERFACE (FOR COST FUNCTION GEN)
+    input wire [1:0] s_exp_in,
     //------------------------------------------------------------------------
     // MEMORY INTERFACE from Control Interface
     //------------------------------------------------------------------------
     // read Interface
-    input [P-1:0] n_ci_addr_in,         // Read address
-    input n_r_req,                 // Read request
+    input wire [P-1:0] n_ci_addr_in,         // Read address
+    input wire n_r_req,                 // Read request
     output reg [P-1:0] r_data,      // Read data output
     output reg r_vd,               // Read data valid
     
     // Write Interface
-    input [P-1:0] n_w_data,   // Write data
-    input n_w_req,           // Write request
+    input wire [P-1:0] n_w_data,   // Write data
+    input wire n_w_req,           // Write request
     output reg [15:0] Status,      // Read data valid
     //------------------------------------------------------------------------
     // MIXER OPERATION INTERFACE
@@ -84,15 +84,15 @@ module qaoa_system2#(
     
 
     // Output from Mixer
-    input [P-1:0] mix_ar_res,
-    input [P-1:0] mix_ai_res,
-    input [NM:0] mix_info_res,
+    input wire [P-1:0] mix_ar_res,
+    input wire [P-1:0] mix_ai_res,
+    input wire [NM:0] mix_info_res,
 
     //------------------------------------------------------------------------
     // Expectation module interface
     //------------------------------------------------------------------------
 
-    input [P-1:0] r_exp_in,
+    input wire [P-1:0] r_exp_in,
 	output reg [1:0] s_exp_out,
 
     //------------------------------------------------------------------------
@@ -101,8 +101,8 @@ module qaoa_system2#(
     output reg [P-1:0] gamma, // cos gamma - γ parameter
     output reg [P-1:0] HGC,    // Cost Hamiltonian coefficient
 
-    input [P-1:0] Hr_res,
-    input [P-1:0] Hi_res,
+    input wire [P-1:0] Hr_res,
+    input wire [P-1:0] Hi_res,
     
     //------------------------------------------------------------------------
     //BRAM ARRAY INTERFACE (3 banks + 1 general bank)
@@ -111,10 +111,10 @@ module qaoa_system2#(
     output reg [NBRAM-1:0] bram_sI_wen,
     output reg [NBRAM-1:0] bram_H_wen,
     output reg bram_G_wen,
-    input [P-1:0] bram_sR_data_r [NBRAM],
-    input [P-1:0] bram_sI_data_r [NBRAM],
-    input [P-1:0] bram_H_data_r [NBRAM],
-    input [P-1:0] bram_G_data_r,
+    input wire [P-1:0] bram_sR_data_r [NBRAM],
+    input wire [P-1:0] bram_sI_data_r [NBRAM],
+    input wire [P-1:0] bram_H_data_r [NBRAM],
+    input wire [P-1:0] bram_G_data_r,
     output reg [P-1:0] bram_sR_data_w [NBRAM],
     output reg [P-1:0] bram_sI_data_w [NBRAM],
     output reg [P-1:0] bram_H_data_w [NBRAM],
@@ -229,7 +229,7 @@ reg [P-1:0] testReg;          // Test register for debug reads/writes
 logic [P-1:0] n_testReg;      // Next test register value
 
 reg [P-1:0] r_exp;
-
+integer j;
 always_comb begin: memorySwitchingBlock
 
     //------------------------------------------------------------------------
@@ -246,21 +246,26 @@ always_comb begin: memorySwitchingBlock
     n_bram_H_wen = 'd0;                     // No BRAM writes by default
     n_bram_G_wen = 'd0;                     // No BRAM writes by default
 
-    n_bram_s_addr_w = bram_s_addr_w;        // Keep write addresses
-    n_bram_s_addr_r = bram_s_addr_r;        // Keep read addresses
-    n_bram_H_addr = bram_H_addr;        // Keep write addresses
-    n_bram_G_addr = bram_G_addr;        // Keep write addresses
-    n_bram_sR_data_w = bram_sR_data_w;        // Keep write data
-    n_bram_sI_data_w = bram_sI_data_w;        // Keep write data
-    n_bram_H_data_w = bram_H_data_w;        // Keep write data
-    n_bram_G_data_w = bram_G_data_w;        // Keep write data
-    n_bram_reqQ = '0;                    // No new BRAM request
+    for (j = 0; j < NBRAM; j = j + 1) begin
+        n_bram_s_addr_w[j] = '0;
+        n_bram_s_addr_r[j] = '0;
+        n_bram_H_addr[j]   = '0;
 
+        n_bram_sR_data_w[j] = '0;
+        n_bram_sI_data_w[j] = '0;
+        n_bram_H_data_w[j]  = '0;
+    end
+
+    n_bram_G_addr = '0;   
+    n_bram_G_data_w = '0; 
+
+    n_bram_reqQ = '0;                    // No new BRAM request
     n_mix_info = 'd0;                       // Clear mixer info
     n_mix_ar = 'd0;                         // Clear mixer real input
     n_mix_ai = 'd0;                         // Clear mixer imag input
     n_mix_switch = '0;
     n_HGC = 'd0;
+    n_s_exp_out = 2'b10;
 
     n_bram_gammaQ = b_gamma;
     n_bram_cosbQ =  b_cosb;
@@ -273,6 +278,8 @@ always_comb begin: memorySwitchingBlock
     nb_gamma = b_gamma;  // Keep γ
     nb_cosb = b_cosb;
     nb_sinb = b_sinb;
+    n_pInit_r = pInit_r;
+    n_pInit_i = pInit_i;
 
     n_CompCounter = CompCounter;
     n_P5pointer = P5pointer;
@@ -497,6 +504,10 @@ always@(posedge CLK) begin
         // Debug
         testReg <= 'd175;
         // Configuration
+            
+        pInit_r <= '0;
+        pInit_i <= '0;
+        CompCounter <= '0;
 
     end
 
@@ -525,14 +536,14 @@ always@(posedge CLK) begin
         // en_CostF = 1, after finish cost generation. Do not use global timing, because
         // need to be disscussed more in detail.
         testReg <= n_testReg;
-        
+        pInit_r <= n_pInit_r;
+        pInit_i <= n_pInit_i;
+        CompCounter <= n_CompCounter;
     end
     
     cosb <= n_cosb;
     sinb <= n_sinb;
     gamma <= n_gamma; 
-    pInit_r <= n_pInit_r;
-    pInit_i <= n_pInit_i;
     
     // QAOA parameters
     // Mixer interface
@@ -571,7 +582,6 @@ always@(posedge CLK) begin
     StatusL[7:0] <= cmd_in[7:0];
     StatusL[15:9] <= 7'(P5pointer);
     Status <= StatusL;
-    CompCounter <= n_CompCounter;
 
     // BRAM request pipeline (3-stage delay for timing)
     

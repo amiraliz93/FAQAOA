@@ -15,7 +15,7 @@
 //    Inputs: CLK, RST, rbram_vd, r_data
 //    Output: ci_addr, w_data, w_req, r_req
 //===========================================================================
-
+`default_nettype none
 module control_interface#(
     //------------------------------------------------------------------------
     // CONFIGURABLE PARAMETERS
@@ -44,7 +44,7 @@ module control_interface#(
     output wire tx_en,
     output wire [HOST_DATA_WIDTH-1:0] tx_data_out,
     input  wire [HOST_DATA_WIDTH-1:0] rx_data_in,
-    input rx_dv,
+    input wire rx_dv,
     
     //------------------------------------------------------------------------
     // BRAM INTERFACE
@@ -59,9 +59,9 @@ module control_interface#(
     //------------------------------------------------------------------------
     // ADDRESS FLOW CONTROLER INTERFACE
     //------------------------------------------------------------------------
-    output [7:0] ag_addr_Param_out,
-    output [NM-1:0] ag_Param_out,
-    output ag_wen_out,
+    output wire [7:0] ag_addr_Param_out,
+    output wire [NM-1:0] ag_Param_out,
+    output wire ag_wen_out,
     //------------------------------------------------------------------------
     // Interface for testing, not core 
     //------------------------------------------------------------------------
