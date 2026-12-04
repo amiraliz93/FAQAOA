@@ -175,7 +175,7 @@ def make_evaluator(args, G, eps, sv0):
         return obj, evaluate
 
     config = {"port": args.port, "baudrate": 115200, "max_qubits": 20,
-              "fast_io": args.fast_io, "keep_cost": args.optimise, "exact_words": args.exact_words}    # cost diagonal sent once
+              "fast_io": args.fast_io, "keep_cost": args.optimise, "exact_words": args.exact_words, "get_state": args.get_state}    # cost diagonal sent once
     with quiet():
         obj = get_qaoa_objective(N=len(eps).bit_length() - 1, G=G, simulator="fpga",
                                  precomputed_diagonal_hamiltonian=None if G is not None else eps,
@@ -368,6 +368,14 @@ def optimise(args, evaluate, eps, sv0, maxcut, folder):
 
 
 
+def parse_bool(value: str) -> bool:
+    value = value.lower()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise argparse.ArgumentTypeError("expected True or False")
+
 
 # ---------------------------------------------------------------- 5. main
 def main():
@@ -390,6 +398,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1, help="optimiser starting point")
     ap.add_argument("--verbose", action="store_true", help="show the driver's messages on screen")
     ap.add_argument("--fast-io", action="store_true", help="the driver's fast_io option")
+    ap.add_argument("--get-state", type= parse_bool, default=True, metavar="Bool", help="read the statevector (True) or FPGA expectation (False)")
     ap.add_argument("--exact-words", action="store_true",
                     help="form the H, gamma, cos and sin words in mpmath instead of FP64")
     ap.add_argument("--sim", choices=["fpga", "aer"], default="fpga", help="aer: Qiskit Aer (CPU), no board")
