@@ -315,7 +315,7 @@ class FpgaDriver:
             f.write(f"integer seed = {self.t_params.get('seed',0)};\n")
             f.write(f"// Version {random.random()}, {datetime.datetime.now()}\n")
             f.write(f"localparam ND={ND};\n")
-            f.write(f"logic [7: 0] data_array [{ND}] = {{\n")
+            f.write(f"logic [7: 0] data_array [0:ND-1] = {{\n")
             for i, b in enumerate(data_array):
                 # ensure b is bytes
                 if isinstance(b, int):
@@ -968,7 +968,7 @@ class FPGASimulator(Sim_Base):
     
     def simulate_qaoa(self, gammas: ParamType, betas: ParamType,              
         sv0: np.ndarray | None = None,
-        **kwargs) -> np.ndarray | tuple[np.ndarray, np.bool]:
+        **kwargs) -> np.ndarray:
 
 #       # chekc len of gamma and beta
         if len(gammas) != len(betas):

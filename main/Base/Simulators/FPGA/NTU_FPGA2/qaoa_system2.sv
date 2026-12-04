@@ -508,7 +508,7 @@ always@(posedge CLK) begin
         pInit_r <= '0;
         pInit_i <= '0;
         CompCounter <= '0;
-
+        StatusL <= '0;
     end
 
     // NORMAL OPERATION: Update registers
@@ -539,6 +539,8 @@ always@(posedge CLK) begin
         pInit_r <= n_pInit_r;
         pInit_i <= n_pInit_i;
         CompCounter <= n_CompCounter;
+        StatusL[7:0] <= cmd_in[7:0];
+        StatusL[15:9] <= 7'(P5pointer);
     end
     
     cosb <= n_cosb;
@@ -579,8 +581,6 @@ always@(posedge CLK) begin
     r_exp <= r_exp_in;
     s_exp <= s_exp_in;
     // Debug
-    StatusL[7:0] <= cmd_in[7:0];
-    StatusL[15:9] <= 7'(P5pointer);
     Status <= StatusL;
 
     // BRAM request pipeline (3-stage delay for timing)

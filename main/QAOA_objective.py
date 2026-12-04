@@ -266,7 +266,7 @@ def get_qaoa_objective(
 
     def objective_fun(*args):
         gamma, beta = parameter_utils.convert_to_gamma_beta(*args, parameterization=parameterization)
-        get_state = fpga_config.get("get_state", True)
+        get_state = fpga_config.get("get_state")
         if not isinstance(get_state, bool):
             raise TypeError("get_state must be a bool")
         

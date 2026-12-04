@@ -65,7 +65,7 @@ QAOA_EXPERIMENT = HERE / "qaoa_experiment.py"
 SHOW_RESULTS = HERE / "show_results.py"
 
 # ---------------------------------------------------------------- settings
-PORT = "COM6"
+PORT = ""
 NOTE = ("FTDI latency timer 1 ms; board <TR5-5SGXEABN3F4513YY>; bitstream GOLDEN_TOP; "  f"run on {time.strftime('%Y-%m-%d %H:%M:%S')}")
 SIM = "fpga"            # "fpga", or "aer" (Qiskit Aer on the CPU; Max-Cut jobs only, no board needed)
 FAST_IO = True          # FPGA only: the driver's fast_io option (same commands, sent in blocks)
@@ -73,10 +73,9 @@ EXACT_WORDS = True      # FPGA only: the driver's exact_words option (no Q3.61 s
 GET_STATE = False        # FPGA only: True = read the statevector, False = get expectation value from Board
 
 
-
-RUN_TIMING = False      # random-problem jobs are skipped with Aer anyway (for FPGA only)
+RUN_TIMING = True      # random-problem jobs are skipped with Aer anyway (for FPGA only)
 RUN_MAXCUT = False       # Max-Cut graphs: FPGA vs C++ accuracy
-RUN_ACCURACY = True    # Accuracy tests: FPGA vs C++ accuracy
+RUN_ACCURACY = False    # Accuracy tests: FPGA vs C++ accuracy
 RUN_OPTIMISE = False    # COBYLA with the FPGA in the loop
 
 # Max-Cut graph used by RUN_MAXCUT and RUN_OPTIMISE ("regular", "complete", "erdos" or "file")
@@ -86,7 +85,7 @@ GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
 jobs = []
 if RUN_TIMING:                                    # only for the FPGA
     # about 2.5 h with the 1 ms latency timer
-    for NQ, NP in [(4,1), (12, 32)]:
+    for NQ, NP in [(4,1), (5, 5)]:
             jobs.append(["--mode", "random", "--NQ", NQ, "--Np", NP, "--exact-words"])
     # earlier timing jobs:
     # for NQ in [10, 14]: for NP in [2, 8, 16, 32]: ["--mode", "random", "--NQ", NQ, "--Np", NP, "--repeats", 5]
@@ -129,7 +128,7 @@ failed = []
 for k, job in enumerate(jobs, 1):
     print(f"\n##### run {k} of {len(jobs)}   (elapsed {(time.time() - t0) / 60:.0f} min)")
     cmd = [sys.executable, str(QAOA_EXPERIMENT), "--port", PORT, "--note", NOTE, *map(str, job)]
-    if SIM == "fpga" and not GET_STATE:
+    if SIM == "fpga" and GET_STATE == False:
         cmd.append("--get-state=False")
     if FAST_IO and SIM == "fpga":
         cmd.append("--fast-io")

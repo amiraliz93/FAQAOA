@@ -364,16 +364,19 @@ always_comb begin: main_StateBlock
                   n_state = s_WRITE_BRAM;     // Go to BRAM write state
                   n_ag_Param = rT[NM-1:0];                    // BRAM write data = rT
                   n_ag_addr_Param = rA[7:0];               // BRAM write data = rT
+                  n_state = s_IDLE;           // Return to idle on error
             end
             OP_Start_Operation: begin 
                   n_ag_wen = 1;
                   n_ag_Param = 8'h02;
                   n_ag_addr_Param = AG_SET_STATE;
+                  n_state = s_IDLE;           // Return to idle on error
             end
             OP_Stop_Operation: begin 
                   n_ag_wen = 1;
                   n_ag_Param = 8'h01;
                   n_ag_addr_Param = AG_SET_STATE;
+                  n_state = s_IDLE;           // Return to idle on error
             end
             
             // OP_READ_RAM2U: Read BRAM[rA] into rU
@@ -381,6 +384,7 @@ always_comb begin: main_StateBlock
                   // Note: No streaming support as of Sept 2025
                   n_r_req = 1;                // Assert read request
                   n_state = s_READ_BRAM;      // Go to BRAM read state
+                  n_state = s_IDLE;           // Return to idle on error
             end
             
             //--------------------------------------------------------------------
