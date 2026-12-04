@@ -277,7 +277,7 @@ def get_qaoa_objective(
                 expectation= sim.get_expectation(result, costs=precomputed_costs, preserve_state=False, optimization_type=optimization_type)
             else: 
                 objective_fun.last_result = None
-                expectation = result # result is the expectation value
+                expectation = - result if optimization_type == "max" else result # result is the expectation value
             return expectation
 
 
