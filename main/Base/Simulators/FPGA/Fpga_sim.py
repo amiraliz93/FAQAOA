@@ -1033,7 +1033,7 @@ class FPGASimulator(Sim_Base):
                 result = self.fpga.read_result(self.n_states) 
             
             else:
-                result = self.fpga._read_result_expectation()
+                result = self.fpga._read_result_expectation() * np.sqrt(2.0 * S)  # board sums H/sqrt(2S)
 
             self.timings["read_result"] = time.perf_counter() - t0
             return result 
