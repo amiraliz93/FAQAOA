@@ -95,8 +95,7 @@ def _create_qiskit_objective(
         # Transpile circuit for the simulator
 
 
-        bound_qc = qc.assign_parameters(dict(zip(qc.parameters,
-parameter_values)), inplace=False)
+        bound_qc = qc.assign_parameters(dict(zip(qc.parameters, parameter_values)), inplace=False)
         transpiled_qc = transpile(bound_qc, simulator)
         
         t0 = time.perf_counter()
@@ -104,7 +103,9 @@ parameter_values)), inplace=False)
         result = job.result()
         elapsed = time.perf_counter() - t0
         statevector = result.get_statevector()
-
+        # kept for callers that need more than the objective value (e.g. Experiment/qaoa_experiment.py)
+        objective_function.last_result = np.asarray(statevector.data)
+        objective_function.last_run_s = elapsed   # run() + result()
 
         print(f"qiskit_compute_sec {elapsed:.9g} s")
 
@@ -264,6 +265,7 @@ def get_qaoa_objective(
         gamma, beta = parameter_utils.convert_to_gamma_beta(*args, parameterization=parameterization)
 
         result = sim.simulate_qaoa(gamma, beta, initial_state, n_trotters=n_trotters)
+        objective_fun.last_result = result #  kept for callers that need the state
         if objective == "expectation":
             return sim.get_expectation(result, costs=precomputed_costs, preserve_state=False, optimization_type=optimization_type)
 
@@ -272,7 +274,7 @@ def get_qaoa_objective(
             return 1 - overlap
         else:
             raise ValueError(f"Unknown objective: {objective}")
-
+    objective_fun.sim = sim 
     return objective_fun
 
 

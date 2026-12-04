@@ -4,16 +4,18 @@ import random
 import serial # UART communication to FPGA
 import time
 import datetime
-import struct
 import os
+import mpmath as mp
 import sys
-
 #from main.Base.Simulators.FPGA.NTU_FPGA2.res.all_test import LP_MIXER_OUT, NS, Lm # convert Python numbers into bytes
 from ...qaoa_simulator_base import Sim_Base, CostsType, ParamType, TermsType
 from ...precomputation.numpy_vectorized import precompute_vectorized_cpu_parallel
-from ....parameter_utils import generate_mixer_sincos_fpga
+from ....parameter_utils import generate_mixer_sincos_fpga_mpmath, generate_mixer_sincos_fpga_numpy
 
 # the format of the data into the FPGa must match as: signed int64 little-endian Q3.61 fixed-point
+FPGA_DIR = os.path.dirname(os.path.abspath(__file__))     # also holds qaoa_sim.cpp
+
+
 class FpgaDriver:
     """
     Purpose: Low-level UART serial interface to NTU FPGA hardware
@@ -70,18 +72,22 @@ class FpgaDriver:
     OP_READ_RAM2U = 112   # Read BRAM at address rA to rU -- BRAM[rA] → rU 
     OP_SEND_CMD = 118     # see qa_INIT, qa_WAIT, qa_RUN in qaoa_system.sv
     OP_WRITE_T2_AG = 119
+    OP_Start_Operation = 120
+
     # add gen_register selector
     AG_SET_t_L2Addr = 0; AG_SET_t_L2PipeGC=1; AG_SET_tb_B2GenCost=2
     AG_SET_t_L2Pipe=3; AG_SET_nPLayer=4;    AG_SET_L1Qbit=5
     AG_SET_AddrMask=6; AG_SET_t_B2GenCost=7; AG_SET_tb_B2Mixer=8
-    AG_SET_t_L2Compute=9
-    HOST_WAIT = 254
+    AG_SET_t_L2Compute=9; AG_SET_Operations = 10; AG_SET_t_L2PipeExp  = 11
+    AG_Start_Operation = 12
+
+    HOST_WAIT = 254 
 
     # QAOA system commands (from qaoa_system.sv)
-    qa_INIT = 16   # Initialize QAOA system
-    qa_WAIT = 1   # Wait state
-    qa_RUN = 2    # Run QAOA layer
-    
+    qa_WAIT = 1      # Wait state
+    qa_PREPARE = 2
+    qa_COMPUTE = 8    # Run QAOA layer
+    qa_INITIALIZE = 16   # Initialize QAOA system
 
     # BRAM address
     #BRAM_CONFIG     = 0x4000000000000000  # Config registers (NQ, NS, Np)
@@ -89,6 +95,8 @@ class FpgaDriver:
                   
     BRAM_STATE_REAL = 0x1000_0000_0000_0000      # BRAM[0]: Initial state real components 
     BRAM_STATE_IMAG = 0x2000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
+    BRAM_UINIT_REAL = 0x4000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
+    BRAM_UINIT_IMAG = 0x4100_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     BRAM_COST_FUNC  = 0x0400_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
     BRAM_COUNTER    = 0x0200_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
     #BRAM_CONFIG_STEP = 0x0100000000000000      # Address step for config registers
@@ -98,7 +106,6 @@ class FpgaDriver:
     counter = 0
     ctime = 0.0
 
-
 # helper function
     def __init__(self, fpga_config: dict , timeout=1):
         
@@ -106,8 +113,13 @@ class FpgaDriver:
         baudrate = fpga_config.get("baudrate", 115200) 
         timeout = fpga_config.get("timeout", 1) 
         RTL_file_path = fpga_config.get("RTL_file_path", "all_test_cmd.sv") 
+        compute_uniform_init = fpga_config.get("compute_uniform_init", True) 
+        compute_main = fpga_config.get("compute_main", True) 
+        compute_expectation = fpga_config.get("compute_expectation", True) 
 
-
+        self.compute_uniform_init = compute_uniform_init
+        self.compute_main = compute_main
+        self.compute_expectation = compute_expectation
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
@@ -117,6 +129,9 @@ class FpgaDriver:
         self.RTL_file_path = RTL_file_path
         self.RTL_buff = [] 
         self.t_params = {}
+        self.fast_io = bool(fpga_config.get("fast_io", False)) and port != "" # optional fast I/O mode
+        self.keep_cost = bool(fpga_config.get("keep_cost", False))
+        self._batch = None
 
     def connect(self):
         """Connect to FPGA via UART and verify version"""
@@ -192,6 +207,9 @@ class FpgaDriver:
         # if not self.connected:
         #     print("working")
         #     raise RuntimeError("Not connected to FPGA or RTL's output file")
+        if self._batch is not None:  # fast I/O: collect instead of sending
+            self._batch_bytes(data)
+            return
         if self.port == "":
             # Record in buffer to output all the sequence later.
             self.RTL_buff.append(data)
@@ -268,8 +286,8 @@ class FpgaDriver:
             "OP_MULFP_B2A","OP_INC_A","OP_WRITE_T2RAM","OP_READ_RAM2U",
             "OP_SEND_CMD","OP_WRITE_T2_AG","HOST_WAIT",
             "AG_SET_t_L2Addr","AG_SET_t_L2PipeGC","AG_SET_tb_B2GenCost","AG_SET_t_L2Pipe",
-            "AG_SET_nPLayer","AG_SET_L1Qbit","AG_SET_AddrMask","AG_SET_t_B2GenCost",
-            "AG_SET_tb_B2Mixer","AG_SET_t_L2Compute","qa_WAIT","qa_RUN","qa_MIXER","qa_COST","qa_INIT"
+            "AG_SET_nPLayer","AG_SET_L1Qbit","AG_SET_AddrMask","AG_SET_t_B2GenCost", "AG_SET_Operations", "AG_SET_t_L2PipeExp", "AG_Start_Operation",
+            "AG_SET_tb_B2Mixer","AG_SET_t_L2Compute","qa_WAIT","qa_PREPARE","qa_COMPUTE","qa_INITIALIZE", "OP_Start_Operation"
         ]
         idop = {}
         for name in opcode_names:
@@ -279,7 +297,8 @@ class FpgaDriver:
                 if k not in idop:
                     idop[k] = []
                 idop[k].append(name)
-
+        print(opcode_names)
+        print(idop)
         ND = sum(len(b) for b in data_array)
         with open(filename, "w") as f:
             f.write(f"integer t_L2Addr   = {self.t_params.get('t_L2Addr',0)};\n")
@@ -292,6 +311,7 @@ class FpgaDriver:
             f.write(f"integer t_B2GenCost  = {self.t_params.get('t_B2GenCost',0)};\n")
             f.write(f"integer tb_B2Mixer  = {self.t_params.get('tb_B2Mixer',0)};\n")
             f.write(f"integer t_L2Compute  = {self.t_params.get('t_L2Compute',0)};\n")
+            f.write(f"integer t_L2PipeExp  = {self.t_params.get('t_L2PipeExp',0)};\n")
             f.write(f"integer seed = {self.t_params.get('seed',0)};\n")
             f.write(f"// Version {random.random()}, {datetime.datetime.now()}\n")
             f.write(f"localparam ND={ND};\n")
@@ -317,6 +337,7 @@ class FpgaDriver:
     def _compute_timing(self, NQ, Np):
         #Total cycle for cos_gen layer is 192 (each mul (10) - frac(1) - cordic (170) - some registe (11) - total 192 cycles)
 
+        fOperation = 0b001 # n_en_Initialization, n_en_Computation, n_en_Expectation
         LP_BRAM_A, LP_BRAM_D, LP_GEN_COST = 2, 1, 0
         LP_MIXER_IN, LP_MIXER_OUT = 0, 0
         L_BRAM_R = LP_BRAM_A + LP_BRAM_D + 2
@@ -331,7 +352,9 @@ class FpgaDriver:
         Lc    = 1 + gcPipe + 1 + L_BRAM_R + LP_GEN_COST + LP_GEN_COST 
         Lm    = 1 + N3 + 1 + L_BRAM_R + L_BRAM_W + 1 + LP_MIXER_IN + LP_MIXER_OUT  # 31
         LInit = 24
+        LPipeExp = NS + 10 + 10 + 4 + 4 + 4 + L_BRAM_R + L_BRAM_W
 
+        
         LPipe = NS
         tl    = Lm + NS // 2 + NS % 2
         if tl >= NS:
@@ -347,7 +370,7 @@ class FpgaDriver:
         t_Mixer = LPipe
         if tbGenCost < LInit:
             t_Mixer = LPipe + LInit - tbGenCost; tbGenCost = LInit
-        t_Compute = t_Mixer + LPipe*NQ + Lm
+        t_Compute = t_Mixer + LPipe*NQ + Lm # accounting for flushing latency.
         def mask64(a):
             if a <= 0:  return 0
             if a >= 64: return (1 << 64) - 1
@@ -364,6 +387,8 @@ class FpgaDriver:
             t_B2GenCost = tGenCost - 2,
             tb_B2Mixer  = t_Mixer  - 2,
             t_L2Compute = t_Compute,
+            t_L2PipeExp = LPipeExp - 2, 
+            afOperation = fOperation,
             # informational
             _LPipe=LPipe, _Lc=Lc, _Lm=Lm, _NS=NS,
         )
@@ -382,7 +407,7 @@ class FpgaDriver:
             (self.AG_SET_L1Qbit,       t['L1Qbit']),
             (self.AG_SET_AddrMask,     t['AddrMask']),
             (self.AG_SET_tb_B2Mixer,   t['tb_B2Mixer']),
-            (self.AG_SET_t_L2Compute,  t['t_L2Compute']),
+            (self.AG_SET_t_L2Compute,  t['t_L2Compute'])
         ]
         for ag_addr, ag_val in ag_map:
             self._send_opcode(self.OP_SEND1T)
@@ -417,6 +442,7 @@ class FpgaDriver:
         if len(d) != 8:
             raise RuntimeError(f"Expected 8 bytes from FPGA, got {len(d)}")
         v = int.from_bytes(d, "little", signed=True)
+        self._last_word = v #raw Q3.61 word, kept by read_result in last_words
         return v / float(1 << self.FIX_N) # the two's-complement adjustment for signed Q3.61
     
     def _fetch_8Bytes(self):
@@ -449,7 +475,73 @@ class FpgaDriver:
                     time.sleep(0.01)
         return False
 
-    def load_data(self, diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb):
+# ------------------------------ new fast_io load dta -------
+    def load_data(self, diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb, words=None):
+        """Load the problem to the FPGA. With fast_io the same command stream is built, then
+        sent in one write with redundant bytes removed (see _batch_bytes)."""
+        args = (diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb, words)
+        if not self.fast_io:
+            return self._send_load_commands(*args)
+        same_cost = self.keep_cost and np.array_equal(diag_hamiltonian, getattr(self, "_last_cost", None))
+        self._batch, self._rT, self._after, self._value = bytearray(), None, None, None
+        self._skip_cost, self._skip_rest = same_cost, False
+        try:
+            ok = self._send_load_commands(*args)
+            self._flush_value()
+        finally:
+            data, self._batch = bytes(self._batch), None
+        self.ser.write(data)
+        self.ser.flush()
+        if ok:
+            self._last_cost = np.array(diag_hamiltonian, copy=True)
+        return ok
+    def _batch_bytes(self, data):
+        """Fast I/O: add one write to the batch, leaving out bytes that change nothing on the board
+        (control_interface.sv: WRITE_T2RAM writes rT to BRAM[rA] and INC_A changes only rA):
+          - "SEND8T value" when register rT already holds that value, so a constant start state
+            such as |+> costs 2 bytes per amplitude (WRITE_T2RAM, INC_A) instead of 11;
+          - with keep_cost, the cost diagonal when it equals the one loaded before."""
+        if self._skip_rest:                            # cost diagonal already on the board
+            return
+        if self._after == self.OP_SEND8T:              # data = the 8-byte value for rT: hold it until
+            self._after, self._value = None, data      # the next command shows how it is used
+            return
+        if self._value is not None:
+            # A bank address is followed by MOV_T2A, a data word by WRITE_T2RAM, so a data word
+            # equal to the cost-bank address (|+> at n = 6 is 2^58 in Q3.61) is not mistaken for it.
+            if (self._skip_cost and data[0] == self.OP_MOV_T2A
+                    and self._value == self.BRAM_COST_FUNC.to_bytes(8, "little")):
+                self._skip_rest = True                 # the cost bank is the last part of load_data
+                return
+            self._flush_value()
+        if self._after == self.OP_SEND1T:              # data = the 1-byte value after SEND1T
+            self._after = None
+        elif data[0] == self.OP_SEND8T:
+            self._after = self.OP_SEND8T               # hold the opcode until the value is known
+            return
+        elif data[0] == self.OP_SEND1T:
+            self._after, self._rT = self.OP_SEND1T, None
+        elif data[0] not in (self.OP_WRITE_T2RAM, self.OP_INC_A, self.OP_MOV_T2A):
+            self._rT = None                            # any other command: assume rT may change
+        self._batch += data
+
+    def _flush_value(self):
+        """Fast I/O: add a held SEND8T value, unless register rT already holds it."""
+        value, self._value = self._value, None
+        if value is not None and value != self._rT:
+            self._batch += bytes([self.OP_SEND8T]) + value
+            self._rT = value
+
+    def predicted_cycles(self):
+        """Cycle counter predicted from the schedule of the last load_data (self.t_params):
+        start-up wait + p layers + pipeline drain (L_m) + 14 fixed cycles."""
+        t = self.t_params
+        n, p = t["L1Qbit"] + 1, t["nPLayer"]
+        return (t["t_B2GenCost"] + 2 + t["_Lc"]) + p * (t["tb_B2Mixer"] + 2 + n * t["_LPipe"]) + t["_Lm"] + 14
+
+#---------------------------------
+
+    def _send_load_commands(self, diag_hamiltonian, sv0_real, sv0_imag, gammas, cosb, sinb, words=None):
         """
         Load data to FPGA
         Args:
@@ -477,8 +569,8 @@ class FpgaDriver:
             # 1. Initialize QAOA system
             # --- Phase 1: Reset cycle 
             print("  Phase 1: Reset cycle...")
-            self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
-            self._send_opcode(self.OP_SEND_CMD)
+            #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
+            #self._send_opcode(self.OP_SEND_CMD)
 
             # 2) Program addr_gen timing registers
             self._compute_timing(n_qubits, p)
@@ -497,6 +589,23 @@ class FpgaDriver:
             fix_sv0_i = self._float_to_fixed(sv0_imag, f_bit=61) # Q3.61
             fix_H = self._float_to_fixed(diag_hamiltonian, f_bit=59) # Q5.59
 
+            if words is not None:
+                # exact_words: H, gamma, cos, ans sin words rounded once from the exact values
+                H_w, g_w, c_w, s_w = ([int(x) for x in w] for w in words)
+                if len(H_w) != n_states or not (len(g_w) == len(c_w) == len(s_w) == p):
+                    raise ValueError ("exact words: worng lenghts")
+                fix_gamma_w = g_w + [fix_gamma_w[-1]]
+                fix_cosb_w = [c_w[0]] + c_w
+                fix_sinb_w = [s_w[0]] + s_w
+                fix_H = H_w
+                lo, hi = -(1 << (self.FIX_P - 1)), (1 << (self.FIX_P - 1)) - 1
+                if any(not lo <= x <= hi for x in fix_gamma_w + fix_cosb_w + fix_sinb_w + fix_H):
+                    raise ValueError("exact words: fixed-point overflow")
+                 # the words actually sent, one per layer (no padding), for the datapath reference
+            self.sent_words = {"H": fix_H, "gamma": fix_gamma_w[:p],
+                               "cos": fix_cosb_w[1:], "sin": fix_sinb_w[1:]}   
+
+
             self._send_opcode(self.OP_SEND8T); self._send_int64(self.BRAM_PARAMS) # send address for parameter block
             self._send_opcode(self.OP_MOV_T2A)
             for p_L in range (p +1): # send actual parameters
@@ -507,14 +616,30 @@ class FpgaDriver:
 
           # 4) State real / 5) State imag / 6) Cost values
             print("  Phase 4: Load state and cost data...")
-            for address, value in ((self.BRAM_STATE_REAL, fix_sv0_r), 
-                                   (self.BRAM_STATE_IMAG, fix_sv0_i),
-                                   (self.BRAM_COST_FUNC,  fix_H)):
-                self._send_opcode(self.OP_SEND8T); self._send_int64(address)
-                self._send_opcode(self.OP_MOV_T2A)
-                for i in range(n_states):
-                    self._send_opcode(self.OP_SEND8T); self._send_fixed(int(value[i]))
-                    self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
+            self._send_opcode(self.OP_SEND8T); self._send_int64(self.BRAM_COST_FUNC)
+            self._send_opcode(self.OP_MOV_T2A)
+            for i in range(n_states):
+                self._send_opcode(self.OP_SEND8T); self._send_fixed(int(fix_H[i]))
+                self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
+
+            if self.compute_uniform_init:
+                print("initializing with uniform distribution")
+                for address, value in ((self.BRAM_UINIT_REAL, fix_sv0_r), 
+                                    (self.BRAM_UINIT_IMAG, fix_sv0_i)):
+                    self._send_opcode(self.OP_SEND8T); self._send_int64(address)
+                    self._send_opcode(self.OP_MOV_T2A)
+                    self._send_opcode(self.OP_SEND8T); self._send_fixed(int(value[0])) # only use the 1st value.
+                    self._send_opcode(self.OP_WRITE_T2RAM); 
+            else:
+                print("initializing with specified distribution")
+                for address, value in ((self.BRAM_STATE_REAL, fix_sv0_r), 
+                                    (self.BRAM_STATE_IMAG, fix_sv0_i)):
+                    self._send_opcode(self.OP_SEND8T); self._send_int64(address)
+                    self._send_opcode(self.OP_MOV_T2A)
+                    for i in range(n_states):
+                        self._send_opcode(self.OP_SEND8T); self._send_fixed(int(value[i])) 
+                        self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
+
             print("✓ Data loaded to FPGA")
 
             return True
@@ -529,17 +654,19 @@ class FpgaDriver:
             if not self.connected:
                 raise RuntimeError("Not connected to FPGA")
             try:
-                self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_RUN)
-                self._send_opcode(self.OP_SEND_CMD)
+                sOperation = (int(self.compute_uniform_init) << 0) | (int(self.compute_main) << 1) | (int(self.compute_expectation) << 2) # operation flag
+                self._send_opcode(self.OP_SEND1T); 
+                self._send_byte(sOperation)
+                self._send_byte(self.OP_WRITE_T2_AG) # set operation flags
+                self._send_opcode(self.OP_Start_Operation)
                 print("waiting the computation...")
                 done = self._wait_for_fpga(timeout=int(1e12))
                 if not done:
                     print("✗ FPGA did not signal completion")
                     return False
-                
 
-                self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
-                self._send_opcode(self.OP_SEND_CMD)
+                #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
+                #self._send_opcode(self.OP_SEND_CMD)
                 return True
             except Exception as e:
                 print(f"✗ Execution error: {e}")
@@ -558,10 +685,13 @@ class FpgaDriver:
         if not self.connected:
             print("Warning: Not connected, returning uniform state")
             return np.ones(n_states, dtype=np.complex128) / np.sqrt(n_states)
-        
+        if self.fast_io:
+            return self._read_result_fast(n_states)
+            print(f"Reading in Fast I/O mode...")
         print(f"Reading {n_states} state amplitudes from FPGA...")
         try:
             result = np.zeros(n_states, dtype=np.complex128)
+            words = np.zeros(2 * n_states, dtype=np.int64)   # raw Q3.61: real words, then imaginary
             
             # Read real parts sequentially (set address once, then INC)
             self._send_opcode(self.OP_SEND8T)
@@ -571,6 +701,7 @@ class FpgaDriver:
                 self._send_opcode(self.OP_READ_RAM2U)
                 self._send_opcode(self.OP_FETCH8U)
                 result[i] = self._fetch_fx64()  # real part only for now
+                words[i] = self._last_word
                 self._send_opcode(self.OP_INC_A)
             
             # Read imaginary parts sequentially
@@ -581,6 +712,7 @@ class FpgaDriver:
                 self._send_opcode(self.OP_READ_RAM2U)
                 self._send_opcode(self.OP_FETCH8U)
                 imag_part = self._fetch_fx64()
+                words[n_states + i] = self._last_word
                 result[i] = complex(result[i].real, imag_part)
                 self._send_opcode(self.OP_INC_A)
             print(f"✓ Read {n_states} amplitudes")
@@ -593,6 +725,7 @@ class FpgaDriver:
             self._send_opcode(self.OP_FETCH8U)
             self.counter = self._fetch_ui64()
             self.ctime = self.counter/self.BoardFrequency
+            self.last_words = words
             
 
             return result
@@ -601,6 +734,37 @@ class FpgaDriver:
             print(f"✗ Error reading result: {e}")
             return np.ones(n_states, dtype=np.complex128) / np.sqrt(n_states)
 
+        
+    READ_WINDOW = 16   # amplitudes per request: 48 request bytes and 128 reply bytes fit the 256-byte UART buffer, leaving room for the 8-byte address and 8-byte counter read
+    def _read_result_fast(self, n_states):
+        """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
+        replies read at once, instead of one round trip per amplitude. Raises on a short read."""
+        result = np.zeros(n_states, dtype=np.complex128)
+        words = np.zeros(2 * n_states, dtype=np.int64)       # raw Q3.61: real words, then imaginary
+        for half, (bank, scale) in enumerate(((self.BRAM_STATE_REAL, 1), (self.BRAM_STATE_IMAG, 1j))):
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(bank)
+            self._send_opcode(self.OP_MOV_T2A)
+            for start in range(0, n_states, self.READ_WINDOW):
+                k = min(self.READ_WINDOW, n_states - start)
+                self.ser.write(bytes([self.OP_READ_RAM2U, self.OP_FETCH8U, self.OP_INC_A]) * k)
+                d = self.ser.read(8 * k)
+                if len(d) != 8 * k:
+                    raise RuntimeError(f"expected {8 * k} bytes from the FPGA, got {len(d)}")
+                w = np.frombuffer(d, dtype="<i8")
+                words[half * n_states + start: half * n_states + start + k] = w
+                result[start:start + k] += scale * (w / float(1 << self.FIX_N))
+        self.last_words = words
+        # cycle counter, as in read_result
+        self._send_opcode(self.OP_SEND8T)
+        self._send_int64(self.BRAM_COUNTER)
+        self._send_opcode(self.OP_MOV_T2A)
+        self._send_opcode(self.OP_READ_RAM2U)
+        self._send_opcode(self.OP_FETCH8U)
+        self.counter = self._fetch_ui64()
+        self.ctime = self.counter / self.BoardFrequency
+        return result
+    
     def disconnect(self):
         """Disconnect from FPGA"""
         if self.connected:
@@ -610,9 +774,9 @@ class FpgaDriver:
             else:
                 try:
                     # Send WAIT command before closing
-                    self._send_opcode(self.OP_SEND1T)
-                    self._send_byte(self.qa_WAIT)
-                    self._send_opcode(self.OP_SEND_CMD)
+                    #self._send_opcode(self.OP_SEND1T)
+                    #self._send_byte(self.qa_WAIT)
+                    #self._send_opcode(self.OP_SEND_CMD)
                     time.sleep(0.01)
                     self.ser.close()
                     print("✓ Disconnected")
@@ -713,8 +877,9 @@ class FPGASimulator(Sim_Base):
     def get_cost_diagonal(self) -> np.ndarray:
 
         return np.array(self._hc_diag)
-    
-    def _scale_H_gamma(self, H, gammas):
+
+    @staticmethod
+    def _scale_H_gamma(H, gammas):
         H = np.asarray(H, dtype=np.float64) # H in range [-S, S]
         gammas = np.asarray(gammas, dtype=np.float64)
 
@@ -725,8 +890,34 @@ class FPGASimulator(Sim_Base):
         gamma_scaled = gammas * np.sqrt(S) / (np.pi * np.sqrt(2.0)) # scale to fit in Q6.58 range [-32, 32] (cover max 20 values with margin) max to 20 Qubits
 
         return H_scaled, gamma_scaled, S
-    
 
+    @staticmethod
+    def _exact_H_words(H, prec=128):
+        """Q5.59 words of H / sqrt(2S), rounded once from the exact value. Returns (words, S)."""
+        H = np.asarray(H, dtype=np.float64)
+        S = float(np.max(np.abs(H)))
+        with mp.workprec(prec):
+            k = mp.ldexp(1, FpgaDriver.FRAC_H)
+            if S:
+                k /= mp.sqrt(2 * mp.mpf(S))
+                words = [int(mp.nint(mp.mpf(float(h)) * k)) for h in H]
+        return words, S
+
+    @staticmethod
+    def _exact_param_words(gammas, betas, S, prec=128):
+        """Q6.58 words of gamma*sqrt(S)/(pi*sqrt 2) and Q3.61 words of cos(beta), sin(beta),
+        each rounded once from the exact value."""
+        with mp.workprec(prec):
+            k = mp.ldexp(1, FpgaDriver.FRAC_G)    
+            if S:
+                k *= mp.sqrt(mp.mpf(S)) / (mp.pi * mp.sqrt(2))
+            g_w = [int(mp.nint(mp.mpf(float(g)) * k)) for g in gammas]
+            b = [mp.mpf(float(x)) for x in betas]
+            c_w = [int(mp.nint(mp.ldexp(mp.cos(x), FpgaDriver.FRAC_Q361))) for x in b]
+            s_w = [int(mp.nint(mp.ldexp(mp.sin(x), FpgaDriver.FRAC_Q361))) for x in b]
+        return g_w, c_w, s_w
+    
+    
     
     def simulate_qaoa(
         self,
@@ -752,11 +943,21 @@ class FPGASimulator(Sim_Base):
             sv0_re.append(sv0[i].real)
             sv0_im.append(sv0[i].imag)
 
-        cosb_0, sinb_0 = generate_mixer_sincos_fpga(betas, p)
+        cosb_0, sinb_0 = generate_mixer_sincos_fpga_mpmath(betas, p)
         assert len(cosb_0) == p and len(sinb_0) == p, "cosb and sinb must have length p"
 
         # normalise _hc_diag to fit sign Q5.59 and  new_gamma is in Q6.58]
         H_scaled , gamma_scaled, S = self._scale_H_gamma(self._hc_diag, gammas) # H_send in [-1,1]
+
+        # exact_words option: build the words in mpmath (H words cached, they depend only on the costs)
+        words = None
+        if self.fpga_config.get("exact_words", False):
+            catched = getattr(self, "_H_words_catch", None)
+            if catched is None or not np.array_equal(catched[0], self._hc_diag):
+                H_w, S_w = self._exact_H_words(self._hc_diag)
+                self._H_words_cache = (np.array(self._hc_diag, copy=True), H_w, S_w)
+            _, H_w, S_w = self._H_words_cache
+            words = (H_w, *self._exact_param_words(gammas, betas, S_w))
 
      # sv0 , gamma, bet, and hc_diag are avalilable here in list of array format
         try:
@@ -767,17 +968,24 @@ class FPGASimulator(Sim_Base):
                     raise RuntimeError("Failed to connect to FPGA")
             # Load data
             print("gamma_scaled", gamma_scaled)
-            success = self.fpga.load_data(H_scaled, sv0_re, sv0_im, gamma_scaled, cosb_0, sinb_0)
-            #tempo
-            #success = self.fpga.load_data(self._hc_diag, sv0_re, sv0_im, np.asarray(gammas), cosb_0, sinb_0)
+            # host-side time of each step, in seconds (the board's own time is get_duration_time)
+            self.timings = {}
+            t0 = time.perf_counter()
+            success = self.fpga.load_data(H_scaled, sv0_re, sv0_im, gamma_scaled, cosb_0, sinb_0, words=words)
+            self.timings["load_data"] = time.perf_counter() - t0
             if not success:
                 raise RuntimeError("Failed to load data to FPGA")  
             # Execute
+            t0 = time.perf_counter()
             success = self.fpga.execute(p)
+            self.timings["execute"] = time.perf_counter() - t0
             if not success:
                 raise RuntimeError("FPGA execution failed")
+            
             # Read result
+            t0 = time.perf_counter()
             result = self.fpga.read_result(self.n_states)  
+            self.timings["read_result"] = time.perf_counter() - t0
             return result 
         except Exception as e:
             raise RuntimeError(f"FPGA simulation error: {str(e)}")
@@ -785,9 +993,14 @@ class FPGASimulator(Sim_Base):
         finally:
             # Keep connection open for multiple calls
             pass
+
+
     def get_duration_time(self):
         return self.fpga.ctime
         
+    def get_timings(self):
+        return self.timings
+
     def get_expectation(self, result, costs: typing.Any = None, optimization_type="min", **kwargs) -> float:
         """
         Calculate expectation value of the cost Hamiltonian from the final state.

@@ -16,7 +16,7 @@ from __future__ import annotations
 import numpy as np
 from enum import Enum
 from scipy.fft import dct, dst, idct, idst
-
+import mpmath as mp
 
 def from_fourier_basis(u, v):
     """Convert u,v parameterizing QAOA in the Fourier basis
@@ -116,9 +116,30 @@ def normalise_parameter(v, dtype=np.float64):
         v_send, v_scale = (v - mid) / half, half
     
     return v_send, v_scale
-def generate_mixer_sincos_fpga( beta, p):
-    
-    """ generate sin and cos for mixer layer for FPGA """
+
+
+from mpmath import mp
+
+mp.prec = 128
+
+def generate_mixer_sincos_fpga_mpmath(beta, p):
+    """Generate mixer coefficients using arbitrary precision."""
+
+    if beta is None:
+        raise ValueError("beta cannot be None")
+
+    if len(beta) != p:
+        raise ValueError(f"beta must have length {p}")
+
+    beta = [mp.mpf(float(b)) for b in beta]
+
+    sinb = [mp.sin(b) for b in beta]
+    cosb = [mp.cos(b) for b in beta]
+
+    return cosb, sinb
+
+def generate_mixer_sincos_fpga_numpy(beta, p):
+    """Generate mixer coefficients using arbitrary precision."""
 
     if beta is None:
         raise ValueError("gamma and beta cannot be None")
@@ -127,5 +148,5 @@ def generate_mixer_sincos_fpga( beta, p):
     else:
         sinb = np.sin(np.asarray(beta, np.float64))
         cosb = np.cos(np.asarray(beta, np.float64))
+
     return cosb, sinb
-    

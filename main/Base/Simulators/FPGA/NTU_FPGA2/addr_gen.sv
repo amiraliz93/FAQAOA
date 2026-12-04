@@ -40,31 +40,30 @@ module addr_gen#(
     input [NM-1:0] Param_in,
     input wen_in,
 
-    input f_run_Computation_in,
     output [NM-1:0] cAddrGC_out,
     output [NM-1:0] cAddr_out,
     output [N_BIT_SWAP_POINTER-1:0] bsp1_out, // bit swap pointer 1, always 0.
     output [N_BIT_SWAP_POINTER-1:0] bsp2_out, // bit swap pointer 2
+    output [7:0] cmd_out, // command output to qaoa_system
     output en_Pipe_out,
     output en_CostF_out,
+    output [1:0] s_exp_out,
 
     output reg [31:0] version,
     output [1:0] mixSwitch_out,
-    output [23:0] en_Inits_out, // notify the system to prepare variables.
-    output f_L1Computation_out // last 1 clock before the computation ends.
-);
-localparam AG_SET_t_L2Addr   = 0;
-localparam AG_SET_t_L2PipeGC = 1;
-localparam AG_SET_tb_B2GenCost= 2;
-localparam AG_SET_t_L2Pipe  = 3;
-localparam AG_SET_nPLayer   = 4;
-localparam AG_SET_L1Qbit    = 5;
-localparam AG_SET_AddrMask  = 6;
-localparam AG_SET_t_B2GenCost  = 7;
-localparam AG_SET_tb_B2Mixer  = 8;
-localparam AG_SET_t_L2Compute  = 9;
+    output incAddrParam_out,
+    output [2:0] wen_param_out
 
+);
+
+`include "parameters.svh"
+
+logic [1:0] n_exp_s; reg [1:0] exp_s; assign s_exp_out = exp_s;
+reg ch_agstate; logic n_ch_agstate;
+reg [7:0] agstate; logic [7:0] n_agstate;
+reg [7:0] b_agstate; logic [7:0] nb_agstate;
 reg wen;
+logic [7:0] n_cmd; reg [7:0]  cmd; assign cmd_out = cmd;
 reg [7:0] addr_Param;
 reg [NM-1:0] Param;
 reg [N_BIT_SWAP_POINTER-1:0] bsp1; // next bit swap pointer 1
@@ -73,9 +72,8 @@ assign bsp1_out = bsp1;
 assign bsp2_out = bsp2;
 logic [N_BIT_SWAP_POINTER-1:0] n_bsp1; // next bit swap pointer 1
 logic [N_BIT_SWAP_POINTER-1:0] n_bsp2; // next bit swap pointer 2
-reg [23:0] en_Inits; // notify the system to prepare variables.
-assign en_Inits_out = en_Inits;
-
+logic [2:0] n_wen_param; assign wen_param_out = n_wen_param;
+logic n_incAddrParam; assign incAddrParam_out = n_incAddrParam;
 //----------------------------------------------------------------------------
 // Address Counters
 //----------------------------------------------------------------------------
@@ -90,7 +88,7 @@ assign cAddr_out = cAddr;
 
 reg [31:0] cPLayer; logic [31:0] n_cPLayer;
 //-----------------------------------------------------------
-
+reg f_initUniform; logic n_f_initUniform;
 logic n_en_Pipe;
 logic [1:0] n_mixSwitch;
 assign en_Pipe_out = n_en_Pipe;
@@ -99,15 +97,13 @@ assign mixSwitch_out = n_mixSwitch;
 // Control parameters of computation.
 // Need to be programed by host.
 // -------------------------------------
-reg f_run_Computation2;
-reg f_run_Computation1;
-reg f_run_Computation;
 reg [NM-1:0] c_Compute; logic [NM-1:0] n_c_Compute; // Counts after starting p layer.
 reg [NM-1:0] t_B2GenCost;  logic [NM-1:0] n_t_B2GenCost; 
 reg [NM-1:0] to_B2GenCost;  logic [NM-1:0] n_to_B2GenCost; 
 reg [NM-1:0] t_L2Compute;  logic [NM-1:0] n_t_L2Compute; 
 reg [NM-1:0] t_L2Addr;  logic [NM-1:0] n_t_L2Addr; // 2^{N}-2
 reg [NM-1:0] t_L2PipeGC;  logic [NM-1:0] n_t_L2PipeGC;  // Tc -2, where Tc is the length of gen_cost pipeline, not 2^{N-1} nor T. 
+reg [NM-1:0] t_L2PipeExp;  logic [NM-1:0] n_t_L2PipeExp;  // Tc -2, where Tc is the length of gen_cost pipeline, not 2^{N-1} nor T. 
 reg [NM-1:0] t_B2Mixer;  logic [NM-1:0] n_t_B2Mixer;  // Tc -2, where Tc is the length of gen_cost pipeline, not 2^{N-1} nor T. 
 reg [NM-1:0] tb_B2Mixer;  logic [NM-1:0] n_tb_B2Mixer;  // Tc -2, where Tc is the length of gen_cost pipeline, not 2^{N-1} nor T. 
 reg [NM-1:0] tb_B2GenCost;  logic [NM-1:0] n_tb_B2GenCost; 
@@ -123,21 +119,25 @@ reg f_L1Mixer; logic lf_L2Mixer;  // last 1 mixer operation. Need to determine t
 reg f_B1Mixer; logic lf_B2Mixer;  // last 1 mixer operation. Need to determine to start the next cost function, or finish the computation.
 reg f_B1CostF; logic lf_B2CostF;
 reg f_L1Pipe; logic lf_L2Pipe;
+reg f_L1PipeExp; logic lf_L2PipeExp;
 reg f_L1Addr; logic lf_L2Addr;
 reg f_L1CostF; logic lf_L2CostF;
 reg f_L1All; logic lf_L2All; 
-reg f_L1Compute; logic lf_L2Compute; 
-assign f_L1Computation_out = f_L1Compute;
+reg f_L1MainCompute; logic lf_L2MainCompute; 
+assign f_L1Computation_out = f_L1MainCompute;
 reg f_B1GenCost; logic lf_B2GenCost;
 reg v_mixer; logic n_v_mixer;
 reg v_GenCost; logic n_v_GenCost;
 reg v_Flushing; logic n_v_Flushing;
 
+logic n_en_Initialization; reg en_Initialization;
+logic n_en_Computation; reg en_Computation;
+logic n_en_Expectation; reg en_Expectation;
 integer i;
-always_comb begin: computingBlock
+always_comb begin: paramBlock
     // -----------------------------
     // Block to load cost function simulteneously at any time.
-    // initialize variables is defined. f_run_Computation control initilization and execution.
+    // initialize variables is defined. 
     // -----------------------------
    
     n_t_L2Addr     = t_L2Addr;
@@ -152,6 +152,12 @@ always_comb begin: computingBlock
     n_t_B2Mixer  = t_B2Mixer;
     n_tb_B2Mixer  = tb_B2Mixer;
 	n_t_L2Compute = t_L2Compute;
+    n_t_L2PipeExp = t_L2PipeExp;
+	n_ch_agstate = 0;
+    
+    n_en_Initialization = en_Initialization;
+    n_en_Computation = en_Computation;
+    n_en_Expectation = en_Expectation;
     if(wen) begin
         case(addr_Param) 
             AG_SET_t_L2Addr: begin
@@ -185,16 +191,29 @@ always_comb begin: computingBlock
             AG_SET_t_L2Compute: begin 
                 n_t_L2Compute = Param;
             end
-				default: begin end
+			AG_SET_Operations: begin
+				n_en_Initialization = Param[0];
+				n_en_Computation = Param[1];
+				n_en_Expectation = Param[2];
+			end
+			AG_SET_STATE: begin
+				n_ch_agstate = 1;
+                nb_agstate = Param[7:0];
+			end
+			AG_SET_t_L2PipeExp: begin
+                n_t_L2PipeExp = Param;
+			end
+			default: begin end
         endcase
     end
+end
+always_comb begin: computingBlock
     // ---------
     // f_mixOK and t_B2GenCost, tb_B2GenCost, is used for a trick to skip the first mixer and start from the cost function.
     n_cPLayer = 0;
     n_bsp2 = 0;
     n_bsp1 = 0;
     n_v_Flushing = 0;
-
     n_en_CostF = 0;
     n_cAddrGC = 0;
     n_cAddr = 0;
@@ -204,6 +223,8 @@ always_comb begin: computingBlock
     n_en_mixer = 0;
     n_v_mixer = 0;
     n_v_GenCost = 0;
+    n_wen_param = 3'h0;
+    n_incAddrParam = 0;
     // -------------------------------------------------------
     // Block to generate flags.
     // -------------------------------------------------------
@@ -216,7 +237,7 @@ always_comb begin: computingBlock
     lf_B2Mixer = (t_B2Mixer == c_Compute);
     lf_L2CostF = lf_L2Addr && en_CostF;
     lf_B2CostF = (cAddrGC == t_L2PipeGC) && v_GenCost;
-    lf_L2Compute = (cPLayer == nPLayer) && (t_L2Compute == c_Compute);
+    lf_L2MainCompute = (cPLayer == nPLayer) && (t_L2Compute == c_Compute); // the last period of mixer-cost operation, including pipeline flushing time.
     
     // --------- Checking list -----------
     // - set overwritten function for L1QBit,s like that, . ok 20260428
@@ -227,83 +248,167 @@ always_comb begin: computingBlock
     // - prepare software side to set registers like L1QBit. 
     // - check default values in comb blocks. . ok 20260428
     // - consider to move this block to independent module file. We can test only addressing function of this block. . ok 20260428
-
-    if(f_run_Computation) begin 
-        n_c_Compute = c_Compute + 1'b1;
-        n_en_CostF = en_CostF;
-        n_en_mixer = en_mixer;
+	
+    n_exp_s = 2'b10; // does not change register of expectation.
+    n_cmd = qa_WAIT;
+    if(agstate[2] || agstate[4] || agstate[6]) begin
+        // common block for all manipulation.
+        // increase address. All here need address generation.
         n_cAddr = cAddr + 1'b1; 
         n_cAddrGC = cAddrGC + 1'b1;
-        n_bsp1 = bsp1;
-        n_en_Pipe       = (en_mixer || en_CostF) && (~v_Flushing); // enable write back the result
-        n_mixSwitch[0] = ~cAddr[0] && ~en_CostF; // 0 for cost
-        n_mixSwitch[1] = cAddr[0]  && ~en_CostF; // 0 for cost
-        n_v_mixer = v_mixer;
-        n_v_GenCost = v_GenCost;
-        n_v_Flushing = v_Flushing;
-        
-        n_bsp2 = bsp2;
-        n_t_B2GenCost = t_B2GenCost;
-        n_cPLayer = cPLayer;                // Keep layer counter
-        // -------------------------------------------------------
-        // Computational controling block. 
-        // f_run_Computation is used to define initial state
-        // initial state consits of default values in this block, computingBlock.
-        // EX1: A Block is an exclusive switching block. Because cost operator shares some of control registers with mixer operator, it needs exclusive conrol block as following
-        // -------------------------------------------------------
-        if(f_L1Pipe && v_mixer) begin 
-            n_bsp2 = bsp2 + 1'b1;
-        end
-        else if(f_B1Mixer || f_B1CostF) begin
-            n_bsp2 = '0;
-        end
+    end
 
-        case({f_L1CostF, f_B1CostF && (~f_L1All)})
-            2'b01:begin 
+    // state machine.
+	case(agstate) 
+		8'h01: begin
+            n_cmd = qa_WAIT;
+            n_agstate = 8'h01; 
+		end
+		8'h02: begin
+			if(en_Initialization) begin
+                n_agstate = 8'h04; 
+			    n_cmd = qa_INITIALIZE; 
+			end
+			else begin
+                n_agstate = 8'h08; // skip
+			    n_cmd = qa_PREPARE; // command prepartion
+			end
+		end
+		8'h04: begin // initialization block
+			n_cmd = qa_INITIALIZE; 
+            if(f_L1Addr) begin 
+			    n_cmd = qa_PREPARE; 
+                n_agstate = 8'h08; 
+            end
+		end
+		8'h08: begin
+			if(en_Computation) begin
+                n_cmd = qa_COMPUTE; 
+                n_agstate = 8'h10; 
+			end
+			else begin
+                n_cmd = qa_PREPARE; // command prepartion
+                n_agstate = 8'h20; // skip
+			end
+		end
+		8'h10: begin   // main computation
+			n_cmd = qa_COMPUTE;
+            n_c_Compute = c_Compute + 1'b1;
+            n_en_CostF = en_CostF;
+            n_en_mixer = en_mixer;
+            n_bsp1 = bsp1;
+            n_en_Pipe       = (en_mixer || en_CostF) && (~v_Flushing); // enable write back the result
+            n_mixSwitch[0] = ~cAddr[0] && ~en_CostF; // 0 for cost
+            n_mixSwitch[1] = cAddr[0]  && ~en_CostF; // 0 for cost
+            n_v_mixer = v_mixer;
+            n_v_GenCost = v_GenCost;
+            n_v_Flushing = v_Flushing;
+            n_wen_param[0] = (c_Compute == 0);
+            n_wen_param[1] = (c_Compute == 1);
+            n_wen_param[2] = (c_Compute == 2);
+            n_incAddrParam = (n_wen_param[0] || n_wen_param[1] || n_wen_param[2]);
+            
+            n_bsp2 = bsp2;
+            n_t_B2GenCost = t_B2GenCost;
+            n_cPLayer = cPLayer;                // Keep layer counter
+            // -------------------------------------------------------
+            // Computational controling block. 
+            // EX1: A Block is an exclusive switching block. Because cost operator shares some of control registers with mixer operator, it needs exclusive conrol block as following
+            // -------------------------------------------------------
+            if(f_L1Pipe && v_mixer) begin 
+                n_bsp2 = bsp2 + 1'b1;
+            end
+            else if(f_B1Mixer || f_B1CostF) begin
                 n_bsp2 = '0;
-                n_c_Compute = '0;
-                n_t_B2GenCost = tb_B2GenCost; // trick to skip the first mixer.
-                n_cPLayer = cPLayer + 1;
-                n_en_CostF = 1;
-                n_t_B2Mixer = tb_B2Mixer;
             end
-            2'b10: begin 
-                n_en_CostF = '0;
-                n_v_GenCost = 0;
+
+            case({f_L1CostF, f_B1CostF && (~f_L1All)})
+                2'b01:begin 
+                    n_bsp2 = '0;
+                    n_c_Compute = '0;
+                    n_t_B2GenCost = tb_B2GenCost; // trick to skip the first mixer.
+                    n_cPLayer = cPLayer + 1;
+                    n_en_CostF = 1;
+                    n_t_B2Mixer = tb_B2Mixer;
+                end
+                2'b10: begin 
+                    n_en_CostF = '0;
+                    n_v_GenCost = 0;
+                end
+                    default: begin end
+            endcase
+            if(f_B1Mixer) begin 
+                n_v_mixer = 1;
             end
-				default: begin end
-        endcase
-        if(f_B1Mixer) begin 
-            n_v_mixer = 1;
-        end
-        else if(f_B1CostF) begin 
-            n_v_mixer = 0;
-        end
-        if(f_L1Addr) begin
-            n_en_mixer = 0;
-        end
-        if(f_L1Pipe || f_B1Mixer) begin // note: over write block if(f_L1Addr), in the case none-stopping condition
-            n_en_mixer = n_v_mixer;
-        end
-        if(f_L1All) begin 
-            n_v_Flushing = 1;
-        end
-        
-        if(f_L1Pipe || f_B1Mixer) begin
-            n_cAddr = '0; // start main pipeline.
-        end
-        if(f_B1GenCost) begin
-            n_cAddrGC = '0; // Start cost function generation.
-            n_v_GenCost = 1;
-        end
+            else if(f_B1CostF) begin 
+                n_v_mixer = 0;
+            end
+            if(f_L1Addr) begin
+                n_en_mixer = 0;
+            end
+            if(f_L1Pipe || f_B1Mixer) begin // note: over write block if(f_L1Addr), in the case none-stopping condition
+                n_en_mixer = n_v_mixer;
+            end
+            if(f_L1All) begin 
+                n_v_Flushing = 1;
+            end
+            
+            if(f_L1Pipe || f_B1Mixer) begin
+                n_cAddr = '0; // start main pipeline.
+            end
+            if(f_B1GenCost) begin
+                n_cAddrGC = '0; // Start cost function generation.
+                n_v_GenCost = 1;
+            end
 
-        if(f_L1Compute) begin 
-            // restore the all controle values.
-            n_t_B2Mixer = '1;
-            n_t_B2GenCost = to_B2GenCost;
-        end
+            if(f_L1MainCompute) begin 
+                // restore the all controle values.
+                n_t_B2Mixer = '1;
+                n_t_B2GenCost = to_B2GenCost;
+                n_cmd = qa_PREPARE; // command prepartion
+                n_agstate = 8'h20; // go to preparation of expectation
+            end
+		end
+		8'h20: begin
+			if(en_Expectation) begin
+			    n_cmd = qa_COMPUTE; 
+                n_agstate = 8'h21; 
+                n_exp_s = 'b00; // initialize expectation acc register
+			end
+			else begin
+			    n_cmd = qa_WAIT; 
+                n_agstate = 8'h80; // skip expectation
+			end
+		end
+		8'h21: begin
+            n_cmd = qa_COMPUTE; 
+            n_exp_s = 'b01; // activate acc to register
+            n_agstate = 8'h40; // skip expectation
+		end
+		8'h40: begin // expectation 
+			n_cmd = qa_COMPUTE;
+            if(f_L1Addr) begin 
+                n_exp_s = 'b10; // deactivate acc to register, but keep the register's value
+            end
+            else begin 
+                n_exp_s = 'b01;
+            end
 
-    end 
+            if(f_L1PipeExp) begin 
+			    n_cmd = qa_WAIT;
+                n_agstate = 8'h80;
+            end
+		end
+		8'h80: begin
+			n_cmd = qa_WAIT;
+            n_agstate = 8'h01;
+		end
+	endcase
+	
+    if(ch_agstate)  begin // overwrite the state change.
+        n_cmd = qa_WAIT;
+        n_agstate = b_agstate; 
+    end
 
 end
 
@@ -322,12 +427,14 @@ always_ff @(posedge CLK) begin
         AddrMask <= '1;
         t_L2Compute <= '1;
         wen <= 0;
-        f_L1Compute <= 0;
-        f_run_Computation2 <= 0;
-        f_run_Computation1 <= 0;
-        f_run_Computation <= 0;
+        f_L1MainCompute <= 0;
         en_mixer <= 0;
         en_CostF <= 0;
+        en_Initialization <= 0;
+        en_Computation <= 0;
+        en_Expectation <= 0;
+        ch_agstate <= 0;
+        b_agstate <= 0;
     end
     else begin 
         t_B2GenCost <= n_t_B2GenCost; 
@@ -342,20 +449,24 @@ always_ff @(posedge CLK) begin
         nPLayer <= n_nPLayer;
         L1Qbit <= n_L1Qbit;
         AddrMask <= n_AddrMask;
-        f_L1Compute <= lf_L2Compute;
+        f_L1MainCompute <= lf_L2MainCompute;
         wen <= wen_in;
-        f_run_Computation2 <= f_run_Computation_in;
-        f_run_Computation1 <= f_run_Computation2;
-        f_run_Computation <= f_run_Computation1;    
         en_mixer <= n_en_mixer;
         en_CostF <= n_en_CostF;
+        en_Initialization <= n_en_Initialization;
+        en_Computation <= n_en_Computation;
+        en_Expectation <= n_en_Expectation;
+        ch_agstate <= n_ch_agstate;
+        b_agstate <= nb_agstate;
     end
+    cmd <= n_cmd;
+    exp_s <= n_exp_s;
     v_Flushing <= n_v_Flushing;
     f_L1All <= lf_L2All;
     v_mixer <= n_v_mixer;
     v_GenCost <= n_v_GenCost;
     f_B1Mixer <= lf_B2Mixer;
-    version <= 'hfa920a2d;
+    version <= 'hfa920a23;
     cAddr     <= n_cAddr;
     cAddrGC   <= n_cAddrGC;
     c_Compute  <= n_c_Compute;
@@ -371,9 +482,6 @@ always_ff @(posedge CLK) begin
 
     addr_Param <= addr_Param_in;
     Param <= Param_in;
-
-    for(i = 0;i<24;i=i+1) begin
-        en_Inits[i] <= (c_Compute == i) && f_run_Computation;
-    end
+    
 end
 endmodule

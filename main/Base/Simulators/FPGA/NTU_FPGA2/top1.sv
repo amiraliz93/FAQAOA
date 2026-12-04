@@ -33,14 +33,11 @@ wire ci_r_req;
 wire ci_r_vd;
 wire ci_w_req;
 
-wire [23:0] ci_CMD;
 wire [15:0] rS; // status of qaoa system.
 // we need transmitter and receiver to tset state machine (ntu_smachine)
 assign o_Status = rS[15:0];
 
 wire [1 + 8 + NM-1:0] ag_CI_wire, ag_CI_wireR;
-
-wire f_run_Computation;
 
 wire [NM-1:0] ag_cAddr;       // Next address counter
 wire [N_BIT_SWAP_POINTER-1:0] bsp1;
@@ -76,7 +73,9 @@ wire  [P-1:0]  gamma, gammaP; // cos gamma
 wire  [P-1:0]  HGC, HGCP;
 wire  [P-1:0]  Hr_o, Hr_oP;
 wire  [P-1:0]  Hi_o, Hi_oP;
+wire  [P-1:0]  r_exp;
 
+wire  [1:0] s_exp;
 wire [NM-1:0] bswap_out, bswap_outR;
 
 reg RSTci, RSTag, RSTqs; 
@@ -102,7 +101,6 @@ control_interface #(.P(P), .NM(NM)) CI
    .rbram_vd(ci_r_vd),
    .w_data(ci_w_data),
    .w_req(ci_w_req),
-   .CMD(ci_CMD),
    .rS(rS),
    // --------- interfaces to addr_gen
 
@@ -111,9 +109,17 @@ control_interface #(.P(P), .NM(NM)) CI
    .ag_wen_out(ag_CI_wire[8+NM])
    
 );
+mExpectation #(.P(P)) iExpectation
+(
+   .CLK(CLK),   // input
+   .s_in(s_exp),   // input
+   .p_r(p_ar),  // input
+   .p_i(p_ai),  // input
+   .H(HGC),     // input
+   .r_out(r_exp)    // output register
+);
 
-
-regPipeline  #(.W_INFO($bits(ag_CI_wire)), .NPipe(4)) P_ci_addr (
+regPipeline  #(.W_INFO($bits(ag_CI_wire)), .NPipe(2)) P_ci_addr (
    .CLK(CLK),
    .info_in(ag_CI_wire),
    .info_out(ag_CI_wireR)
@@ -130,10 +136,11 @@ addr_gen #(.N_BIT_SWAP_POINTER(N_BIT_SWAP_POINTER), .NM(NM)) addr_gen_inst(
    // connected to qaoa_system
    .en_Pipe_out(ag_info[0]),
    .en_CostF_out(ag_info[1]),
-   .f_run_Computation_in(f_run_Computation),
-   .f_L1Computation_out(ag_info[2]),
-   .en_Inits_out(ag_info[5+:24]),
+   .s_exp_out(ag_info[2]),
    .mixSwitch_out(ag_info[4:3]),
+   .incAddrParam_out(ag_info[5]),
+   .wen_param_out(ag_info[8:6]),
+   .cmd_out(ag_info[9+:8]),
    .cAddrGC_out(ag_info[29+:NM]),
    // connected to bit_swap
    .cAddr_out(ag_cAddr),
@@ -151,16 +158,18 @@ qaoa_system2 #(.NM(NM), .NG(NG), .P(P), .NBRAM(NBRAM),  .L_BRAM_R(L_BRAM_R)) qs2
     //------------------------------------------------------------------------
    .enPipe_in(bs_infoR[0]),
    .enCostF_in(bs_infoR[1]),
-   .f_L1Computation_in(bs_infoR[2]),
-   .en_Inits_in(bs_infoR[5+:24]),
+   .s_exp_in(bs_infoR[2]),
    .mixSwitch_in(bs_infoR[4:3]),
-   .f_run_Computation_out(f_run_Computation),
+   .incAddrParam_in(bs_infoR[5]),
+   .wen_param_in(bs_infoR[8:6]),
+   .cmd_in(bs_infoR[9+:8]),
    
     //------------------------------------------------------------------------
     // Address INTERFACE (FOR MIXER, and COST FUNCTION GEN)
     //------------------------------------------------------------------------
    .swapped_cAddr_in(bswap_outR),
    .cAddrCF_in(bs_infoR[29+:NM]),
+
     //------------------------------------------------------------------------
     // MEMORY INTERFACE from Control Interface
     //------------------------------------------------------------------------
@@ -171,7 +180,6 @@ qaoa_system2 #(.NM(NM), .NG(NG), .P(P), .NBRAM(NBRAM),  .L_BRAM_R(L_BRAM_R)) qs2
    .r_vd(ci_r_vd),
    .n_w_data(ci_w_data),
    .n_w_req(ci_w_req),
-   .r_CMD(ci_CMD),
 
     //------------------------------------------------------------------------
     //BRAM ARRAY INTERFACE (3 banks + 1 general bank)
@@ -217,12 +225,15 @@ qaoa_system2 #(.NM(NM), .NG(NG), .P(P), .NBRAM(NBRAM),  .L_BRAM_R(L_BRAM_R)) qs2
    .gamma(gamma), 
    .HGC(HGC),
    .Hr_res(Hr_o),
-   .Hi_res(Hi_o)
+   .Hi_res(Hi_o),
+   
+   // expectation
 
-
+   .s_exp_out(s_exp),
+   .r_exp_in(r_exp)
 );
 
-regPipeline  #(.W_INFO($bits({bs_info, bswap_out})), .NPipe(4)) P_bs_system (
+regPipeline  #(.W_INFO($bits({bs_info, bswap_out})), .NPipe(2)) P_bs_system (
    .CLK(CLK),
    .info_in({bs_info, bswap_out}),
    .info_out({bs_infoR, bswap_outR})
@@ -273,6 +284,10 @@ Update_mixer #(.P(P),.Ni(NM+1)) Umix // width of additional information
 
 genvar j;
 
+// Need to be self pipelined multiplexer!!!!!!!!!!!!!!!!
+// This part is really performance bottle neck, due to low level pipelined IP from Quartus!!!!
+// USE AI to generate well pipelined BRAM read block!!
+// Check BRAM performance, although before elaborating this part.
 generate
     for (j = 0; j < NBRAM; j = j + 1) begin : GEN_BRAM
 
