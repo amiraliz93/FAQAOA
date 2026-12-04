@@ -42,7 +42,7 @@
 
 set_global_assignment -name FAMILY "Stratix V"
 set_global_assignment -name DEVICE 5SGXEABN3F45I3YY
-set_global_assignment -name TOP_LEVEL_ENTITY Mul_64_FixedP
+set_global_assignment -name TOP_LEVEL_ENTITY addr_gen_tb
 set_global_assignment -name ORIGINAL_QUARTUS_VERSION 15.1.0
 set_global_assignment -name PROJECT_CREATION_TIME_DATE "14:19:17  JULY 07, 2016"
 set_global_assignment -name LAST_QUARTUS_VERSION "25.1std.0 Standard Edition"

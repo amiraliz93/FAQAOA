@@ -217,8 +217,8 @@ always_comb begin: main_StateBlock
       n_rPos = rPos;                      // Keep receive position
       n_rBRPos = rBRPos;                  // Keep BRAM receive position
       
-      n_ag_Param = rT[NM-1:0];                    // BRAM write data = rT
-      n_ag_addr_Param = rA[7:0];               // BRAM write data = rT
+      n_ag_Param = '0;                    // BRAM write data = rT
+      n_ag_addr_Param = '0;               // BRAM write data = rT
       n_ag_wen = '0;
       
       // RX FIFO read request: read if (1) FIFO not empty AND (2) not in IDLE
@@ -362,11 +362,18 @@ always_comb begin: main_StateBlock
             OP_WRITE_T2_AG: begin   // rT -> ag_Param_out, rA -> ag_addr_Param
                   n_ag_wen = 1; 
                   n_state = s_WRITE_BRAM;     // Go to BRAM write state
+                  n_ag_Param = rT[NM-1:0];                    // BRAM write data = rT
+                  n_ag_addr_Param = rA[7:0];               // BRAM write data = rT
             end
             OP_Start_Operation: begin 
                   n_ag_wen = 1;
-                  n_rA[7:0] = AG_SET_STATE;
-                  n_rA[7:0] = AG_SET_STATE;
+                  n_ag_Param = 8'h02;
+                  n_ag_addr_Param = AG_SET_STATE;
+            end
+            OP_Stop_Operation: begin 
+                  n_ag_wen = 1;
+                  n_ag_Param = 8'h01;
+                  n_ag_addr_Param = AG_SET_STATE;
             end
             
             // OP_READ_RAM2U: Read BRAM[rA] into rU

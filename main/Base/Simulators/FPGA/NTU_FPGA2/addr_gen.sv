@@ -142,14 +142,12 @@ always_comb begin: paramBlock
    
     n_t_L2Addr     = t_L2Addr;
     n_t_L2PipeGC   = t_L2PipeGC;
-    n_t_B2GenCost = t_B2GenCost; // the inital value. After second P, tb_B2GenCost is used and tb_B2GenCost can be programmable.
     n_to_B2GenCost = to_B2GenCost; // the inital value. After second P, tb_B2GenCost is used and tb_B2GenCost can be programmable.
     n_tb_B2GenCost = tb_B2GenCost;
     n_t_L2Pipe  = t_L2Pipe;
     n_nPLayer = nPLayer;
     n_L1Qbit    = L1Qbit;
     n_AddrMask  = AddrMask;
-    n_t_B2Mixer  = t_B2Mixer;
     n_tb_B2Mixer  = tb_B2Mixer;
 	n_t_L2Compute = t_L2Compute;
     n_t_L2PipeExp = t_L2PipeExp;
@@ -182,7 +180,6 @@ always_comb begin: paramBlock
                 n_AddrMask  = Param;
             end
             AG_SET_t_B2GenCost: begin 
-                n_t_B2GenCost = Param;
                 n_to_B2GenCost = Param;
             end
             AG_SET_tb_B2Mixer: begin 
@@ -225,6 +222,8 @@ always_comb begin: computingBlock
     n_v_GenCost = 0;
     n_wen_param = 3'h0;
     n_incAddrParam = 0;
+    n_t_B2Mixer  = t_B2Mixer;
+    n_t_B2GenCost = t_B2GenCost; // the inital value. After second P, tb_B2GenCost is used and tb_B2GenCost can be programmable.
     // -------------------------------------------------------
     // Block to generate flags.
     // -------------------------------------------------------
@@ -285,6 +284,7 @@ always_comb begin: computingBlock
 			if(en_Computation) begin
                 n_cmd = qa_COMPUTE; 
                 n_agstate = 8'h10; 
+                n_t_B2GenCost = to_B2GenCost;
 			end
 			else begin
                 n_cmd = qa_PREPARE; // command prepartion

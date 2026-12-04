@@ -91,14 +91,15 @@ class FpgaDriver:
 
     # BRAM address
     #BRAM_CONFIG     = 0x4000000000000000  # Config registers (NQ, NS, Np)
+    BRAM_COUNTER    = 0x0200_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
+    BRAM_COST_FUNC  = 0x0400_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
     BRAM_PARAMS = 0x0800_0000_0000_0000      # Parameters cos(β), sin(β), γ per layer
                   
     BRAM_STATE_REAL = 0x1000_0000_0000_0000      # BRAM[0]: Initial state real components 
     BRAM_STATE_IMAG = 0x2000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     BRAM_UINIT_REAL = 0x4000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     BRAM_UINIT_IMAG = 0x4100_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
-    BRAM_COST_FUNC  = 0x0400_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
-    BRAM_COUNTER    = 0x0200_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
+    BRAM_EXP_REG    = 0x4200_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     #BRAM_CONFIG_STEP = 0x0100000000000000      # Address step for config registers
 
     BoardFrequency = 320_000_000 # 320 MHz
@@ -315,7 +316,7 @@ class FpgaDriver:
             f.write(f"integer seed = {self.t_params.get('seed',0)};\n")
             f.write(f"// Version {random.random()}, {datetime.datetime.now()}\n")
             f.write(f"localparam ND={ND};\n")
-            f.write(f"logic [7: 0] data_array [{ND}] = {{\n")
+            f.write(f"logic [7: 0] data_array [ND-1] = '{{\n")
             for i, b in enumerate(data_array):
                 # ensure b is bytes
                 if isinstance(b, int):
@@ -765,6 +766,19 @@ class FpgaDriver:
         self.ctime = self.counter / self.BoardFrequency
         return result
     
+    def _read_result_expectation(self):
+            """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
+            replies read at once, instead of one round trip per amplitude. Raises on a short read."""
+
+            result = np.float64(0)
+            # cycle counter, as in read_result
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(self.BRAM_EXP_REG)
+            self._send_opcode(self.OP_MOV_T2A)
+            self._send_opcode(self.OP_READ_RAM2U)
+            self._send_opcode(self.OP_FETCH8U)
+            result = self._fetch_uXXXXx()
+            return result
     def disconnect(self):
         """Disconnect from FPGA"""
         if self.connected:
