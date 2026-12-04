@@ -72,18 +72,22 @@ class FpgaDriver:
     OP_READ_RAM2U = 112   # Read BRAM at address rA to rU -- BRAM[rA] → rU 
     OP_SEND_CMD = 118     # see qa_INIT, qa_WAIT, qa_RUN in qaoa_system.sv
     OP_WRITE_T2_AG = 119
+    OP_Start_Operation = 120
+
     # add gen_register selector
     AG_SET_t_L2Addr = 0; AG_SET_t_L2PipeGC=1; AG_SET_tb_B2GenCost=2
     AG_SET_t_L2Pipe=3; AG_SET_nPLayer=4;    AG_SET_L1Qbit=5
     AG_SET_AddrMask=6; AG_SET_t_B2GenCost=7; AG_SET_tb_B2Mixer=8
-    AG_SET_t_L2Compute=9
-    HOST_WAIT = 254
+    AG_SET_t_L2Compute=9; AG_SET_Operations = 10; AG_SET_t_L2PipeExp  = 11
+    AG_Start_Operation = 12
+
+    HOST_WAIT = 254 
 
     # QAOA system commands (from qaoa_system.sv)
-    qa_INIT = 16   # Initialize QAOA system
-    qa_WAIT = 1   # Wait state
-    qa_RUN = 2    # Run QAOA layer
-    
+    qa_WAIT = 1      # Wait state
+    qa_PREPARE = 2
+    qa_COMPUTE = 8    # Run QAOA layer
+    qa_INITIALIZE = 16   # Initialize QAOA system
 
     # BRAM address
     #BRAM_CONFIG     = 0x4000000000000000  # Config registers (NQ, NS, Np)
@@ -91,6 +95,8 @@ class FpgaDriver:
                   
     BRAM_STATE_REAL = 0x1000_0000_0000_0000      # BRAM[0]: Initial state real components 
     BRAM_STATE_IMAG = 0x2000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
+    BRAM_UINIT_REAL = 0x4000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
+    BRAM_UINIT_IMAG = 0x4100_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     BRAM_COST_FUNC  = 0x0400_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
     BRAM_COUNTER    = 0x0200_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
     #BRAM_CONFIG_STEP = 0x0100000000000000      # Address step for config registers
@@ -100,7 +106,6 @@ class FpgaDriver:
     counter = 0
     ctime = 0.0
 
-
 # helper function
     def __init__(self, fpga_config: dict , timeout=1):
         
@@ -108,8 +113,13 @@ class FpgaDriver:
         baudrate = fpga_config.get("baudrate", 115200) 
         timeout = fpga_config.get("timeout", 1) 
         RTL_file_path = fpga_config.get("RTL_file_path", "all_test_cmd.sv") 
+        compute_uniform_init = fpga_config.get("compute_uniform_init", True) 
+        compute_main = fpga_config.get("compute_main", True) 
+        compute_expectation = fpga_config.get("compute_expectation", True) 
 
-
+        self.compute_uniform_init = compute_uniform_init
+        self.compute_main = compute_main
+        self.compute_expectation = compute_expectation
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
@@ -276,8 +286,8 @@ class FpgaDriver:
             "OP_MULFP_B2A","OP_INC_A","OP_WRITE_T2RAM","OP_READ_RAM2U",
             "OP_SEND_CMD","OP_WRITE_T2_AG","HOST_WAIT",
             "AG_SET_t_L2Addr","AG_SET_t_L2PipeGC","AG_SET_tb_B2GenCost","AG_SET_t_L2Pipe",
-            "AG_SET_nPLayer","AG_SET_L1Qbit","AG_SET_AddrMask","AG_SET_t_B2GenCost",
-            "AG_SET_tb_B2Mixer","AG_SET_t_L2Compute","qa_WAIT","qa_RUN","qa_MIXER","qa_COST","qa_INIT"
+            "AG_SET_nPLayer","AG_SET_L1Qbit","AG_SET_AddrMask","AG_SET_t_B2GenCost", "AG_SET_Operations", "AG_SET_t_L2PipeExp", "AG_Start_Operation",
+            "AG_SET_tb_B2Mixer","AG_SET_t_L2Compute","qa_WAIT","qa_PREPARE","qa_COMPUTE","qa_INITIALIZE", "OP_Start_Operation"
         ]
         idop = {}
         for name in opcode_names:
@@ -287,7 +297,8 @@ class FpgaDriver:
                 if k not in idop:
                     idop[k] = []
                 idop[k].append(name)
-
+        print(opcode_names)
+        print(idop)
         ND = sum(len(b) for b in data_array)
         with open(filename, "w") as f:
             f.write(f"integer t_L2Addr   = {self.t_params.get('t_L2Addr',0)};\n")
@@ -300,6 +311,7 @@ class FpgaDriver:
             f.write(f"integer t_B2GenCost  = {self.t_params.get('t_B2GenCost',0)};\n")
             f.write(f"integer tb_B2Mixer  = {self.t_params.get('tb_B2Mixer',0)};\n")
             f.write(f"integer t_L2Compute  = {self.t_params.get('t_L2Compute',0)};\n")
+            f.write(f"integer t_L2PipeExp  = {self.t_params.get('t_L2PipeExp',0)};\n")
             f.write(f"integer seed = {self.t_params.get('seed',0)};\n")
             f.write(f"// Version {random.random()}, {datetime.datetime.now()}\n")
             f.write(f"localparam ND={ND};\n")
@@ -325,6 +337,7 @@ class FpgaDriver:
     def _compute_timing(self, NQ, Np):
         #Total cycle for cos_gen layer is 192 (each mul (10) - frac(1) - cordic (170) - some registe (11) - total 192 cycles)
 
+        fOperation = 0b001 # n_en_Initialization, n_en_Computation, n_en_Expectation
         LP_BRAM_A, LP_BRAM_D, LP_GEN_COST = 2, 1, 0
         LP_MIXER_IN, LP_MIXER_OUT = 0, 0
         L_BRAM_R = LP_BRAM_A + LP_BRAM_D + 2
@@ -339,7 +352,9 @@ class FpgaDriver:
         Lc    = 1 + gcPipe + 1 + L_BRAM_R + LP_GEN_COST + LP_GEN_COST 
         Lm    = 1 + N3 + 1 + L_BRAM_R + L_BRAM_W + 1 + LP_MIXER_IN + LP_MIXER_OUT  # 31
         LInit = 24
+        LPipeExp = NS + 10 + 10 + 4 + 4 + 4 + L_BRAM_R + L_BRAM_W
 
+        
         LPipe = NS
         tl    = Lm + NS // 2 + NS % 2
         if tl >= NS:
@@ -355,7 +370,7 @@ class FpgaDriver:
         t_Mixer = LPipe
         if tbGenCost < LInit:
             t_Mixer = LPipe + LInit - tbGenCost; tbGenCost = LInit
-        t_Compute = t_Mixer + LPipe*NQ + Lm
+        t_Compute = t_Mixer + LPipe*NQ + Lm # accounting for flushing latency.
         def mask64(a):
             if a <= 0:  return 0
             if a >= 64: return (1 << 64) - 1
@@ -372,6 +387,8 @@ class FpgaDriver:
             t_B2GenCost = tGenCost - 2,
             tb_B2Mixer  = t_Mixer  - 2,
             t_L2Compute = t_Compute,
+            t_L2PipeExp = LPipeExp - 2, 
+            afOperation = fOperation,
             # informational
             _LPipe=LPipe, _Lc=Lc, _Lm=Lm, _NS=NS,
         )
@@ -390,7 +407,7 @@ class FpgaDriver:
             (self.AG_SET_L1Qbit,       t['L1Qbit']),
             (self.AG_SET_AddrMask,     t['AddrMask']),
             (self.AG_SET_tb_B2Mixer,   t['tb_B2Mixer']),
-            (self.AG_SET_t_L2Compute,  t['t_L2Compute']),
+            (self.AG_SET_t_L2Compute,  t['t_L2Compute'])
         ]
         for ag_addr, ag_val in ag_map:
             self._send_opcode(self.OP_SEND1T)
@@ -552,8 +569,8 @@ class FpgaDriver:
             # 1. Initialize QAOA system
             # --- Phase 1: Reset cycle 
             print("  Phase 1: Reset cycle...")
-            self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
-            self._send_opcode(self.OP_SEND_CMD)
+            #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
+            #self._send_opcode(self.OP_SEND_CMD)
 
             # 2) Program addr_gen timing registers
             self._compute_timing(n_qubits, p)
@@ -599,14 +616,30 @@ class FpgaDriver:
 
           # 4) State real / 5) State imag / 6) Cost values
             print("  Phase 4: Load state and cost data...")
-            for address, value in ((self.BRAM_STATE_REAL, fix_sv0_r), 
-                                   (self.BRAM_STATE_IMAG, fix_sv0_i),
-                                   (self.BRAM_COST_FUNC,  fix_H)):
-                self._send_opcode(self.OP_SEND8T); self._send_int64(address)
-                self._send_opcode(self.OP_MOV_T2A)
-                for i in range(n_states):
-                    self._send_opcode(self.OP_SEND8T); self._send_fixed(int(value[i]))
-                    self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
+            self._send_opcode(self.OP_SEND8T); self._send_int64(self.BRAM_COST_FUNC)
+            self._send_opcode(self.OP_MOV_T2A)
+            for i in range(n_states):
+                self._send_opcode(self.OP_SEND8T); self._send_fixed(int(fix_H[i]))
+                self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
+
+            if self.compute_uniform_init:
+                print("initializing with uniform distribution")
+                for address, value in ((self.BRAM_UINIT_REAL, fix_sv0_r), 
+                                    (self.BRAM_UINIT_IMAG, fix_sv0_i)):
+                    self._send_opcode(self.OP_SEND8T); self._send_int64(address)
+                    self._send_opcode(self.OP_MOV_T2A)
+                    self._send_opcode(self.OP_SEND8T); self._send_fixed(int(value[0])) # only use the 1st value.
+                    self._send_opcode(self.OP_WRITE_T2RAM); 
+            else:
+                print("initializing with specified distribution")
+                for address, value in ((self.BRAM_STATE_REAL, fix_sv0_r), 
+                                    (self.BRAM_STATE_IMAG, fix_sv0_i)):
+                    self._send_opcode(self.OP_SEND8T); self._send_int64(address)
+                    self._send_opcode(self.OP_MOV_T2A)
+                    for i in range(n_states):
+                        self._send_opcode(self.OP_SEND8T); self._send_fixed(int(value[i])) 
+                        self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
+
             print("✓ Data loaded to FPGA")
 
             return True
@@ -621,17 +654,19 @@ class FpgaDriver:
             if not self.connected:
                 raise RuntimeError("Not connected to FPGA")
             try:
-                self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_RUN)
-                self._send_opcode(self.OP_SEND_CMD)
+                sOperation = (int(self.compute_uniform_init) << 0) | (int(self.compute_main) << 1) | (int(self.compute_expectation) << 2) # operation flag
+                self._send_opcode(self.OP_SEND1T); 
+                self._send_byte(sOperation)
+                self._send_byte(self.OP_WRITE_T2_AG) # set operation flags
+                self._send_opcode(self.OP_Start_Operation)
                 print("waiting the computation...")
                 done = self._wait_for_fpga(timeout=int(1e12))
                 if not done:
                     print("✗ FPGA did not signal completion")
                     return False
-                
 
-                self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
-                self._send_opcode(self.OP_SEND_CMD)
+                #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
+                #self._send_opcode(self.OP_SEND_CMD)
                 return True
             except Exception as e:
                 print(f"✗ Execution error: {e}")
@@ -739,9 +774,9 @@ class FpgaDriver:
             else:
                 try:
                     # Send WAIT command before closing
-                    self._send_opcode(self.OP_SEND1T)
-                    self._send_byte(self.qa_WAIT)
-                    self._send_opcode(self.OP_SEND_CMD)
+                    #self._send_opcode(self.OP_SEND1T)
+                    #self._send_byte(self.qa_WAIT)
+                    #self._send_opcode(self.OP_SEND_CMD)
                     time.sleep(0.01)
                     self.ser.close()
                     print("✓ Disconnected")

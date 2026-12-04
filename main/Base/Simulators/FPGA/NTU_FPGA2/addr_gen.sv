@@ -51,33 +51,19 @@ module addr_gen#(
 
     output reg [31:0] version,
     output [1:0] mixSwitch_out,
-    output incAddrParam_out;
-    output [2:0] wen_param_out;
+    output incAddrParam_out,
+    output [2:0] wen_param_out
 
 );
-localparam AG_SET_t_L2Addr   = 0;
-localparam AG_SET_t_L2PipeGC = 1;
-localparam AG_SET_tb_B2GenCost= 2;
-localparam AG_SET_t_L2Pipe  = 3;
-localparam AG_SET_nPLayer   = 4;
-localparam AG_SET_L1Qbit    = 5;
-localparam AG_SET_AddrMask  = 6;
-localparam AG_SET_t_B2GenCost  = 7;
-localparam AG_SET_tb_B2Mixer  = 8;
-localparam AG_SET_t_L2Compute  = 9;
-localparam AG_SET_Operations  = 10;
-localparam AG_SET_t_L2PipeExp  = 11;
-localparam AG_Start_Operation  = 12;
 
-localparam qa_WAIT  = 8'h1;   // Waiting for command from ntu_smachine
-localparam qa_PREPARE   = 8'h2;   // Running QAOA layer initialization
-localparam qa_COMPUTE  = 8'h8;   // Executing mixer operation
-localparam qa_INITIALIZE  = 8'h10;   // Executing mixer operation
+`include "parameters.svh"
 
-logic [1:0] n_exp_s; assign s_exp_out = n_exp_s;
+logic [1:0] n_exp_s; reg [1:0] exp_s; assign s_exp_out = exp_s;
+reg ch_agstate; logic n_ch_agstate;
 reg [7:0] agstate; logic [7:0] n_agstate;
+reg [7:0] b_agstate; logic [7:0] nb_agstate;
 reg wen;
-logic [7:0] n_cmd; assign cmd_out = n_cmd;
+logic [7:0] n_cmd; reg [7:0]  cmd; assign cmd_out = cmd;
 reg [7:0] addr_Param;
 reg [NM-1:0] Param;
 reg [N_BIT_SWAP_POINTER-1:0] bsp1; // next bit swap pointer 1
@@ -210,8 +196,9 @@ always_comb begin: paramBlock
 				n_en_Computation = Param[1];
 				n_en_Expectation = Param[2];
 			end
-			AG_Start_Operation: begin
+			AG_SET_STATE: begin
 				n_ch_agstate = 1;
+                nb_agstate = Param[7:0];
 			end
 			AG_SET_t_L2PipeExp: begin
                 n_t_L2PipeExp = Param;
@@ -262,8 +249,8 @@ always_comb begin: computingBlock
     // - check default values in comb blocks. . ok 20260428
     // - consider to move this block to independent module file. We can test only addressing function of this block. . ok 20260428
 	
-    n_exp_s = 'b10; // does not change register of expectation.
-
+    n_exp_s = 2'b10; // does not change register of expectation.
+    n_cmd = qa_WAIT;
     if(agstate[2] || agstate[4] || agstate[6]) begin
         // common block for all manipulation.
         // increase address. All here need address generation.
@@ -274,37 +261,38 @@ always_comb begin: computingBlock
     // state machine.
 	case(agstate) 
 		8'h01: begin
-			n_cmd = qa_WAIT;
-            if(ch_agstate) begin 
-                n_agstate = 8'h02; 
-            end
+            n_cmd = qa_WAIT;
+            n_agstate = 8'h01; 
 		end
 		8'h02: begin
-			n_cmd = qa_RUN; // command prepartion
 			if(en_Initialization) begin
                 n_agstate = 8'h04; 
+			    n_cmd = qa_INITIALIZE; 
 			end
 			else begin
                 n_agstate = 8'h08; // skip
+			    n_cmd = qa_PREPARE; // command prepartion
 			end
 		end
 		8'h04: begin // initialization block
-			n_cmd = qa_INIT; 
+			n_cmd = qa_INITIALIZE; 
             if(f_L1Addr) begin 
+			    n_cmd = qa_PREPARE; 
                 n_agstate = 8'h08; 
             end
 		end
 		8'h08: begin
-			n_cmd = qa_RUN; // command prepartion
 			if(en_Computation) begin
+                n_cmd = qa_COMPUTE; 
                 n_agstate = 8'h10; 
 			end
 			else begin
+                n_cmd = qa_PREPARE; // command prepartion
                 n_agstate = 8'h20; // skip
 			end
 		end
 		8'h10: begin   // main computation
-			n_cmd = qa_RUNC;
+			n_cmd = qa_COMPUTE;
             n_c_Compute = c_Compute + 1'b1;
             n_en_CostF = en_CostF;
             n_en_mixer = en_mixer;
@@ -315,11 +303,10 @@ always_comb begin: computingBlock
             n_v_mixer = v_mixer;
             n_v_GenCost = v_GenCost;
             n_v_Flushing = v_Flushing;
-            n_wen_param[0] = (c_Compute == '0);
-            n_wen_param[1] = (c_Compute == '1);
-            n_wen_param[2] = (c_Compute == '2);
+            n_wen_param[0] = (c_Compute == 0);
+            n_wen_param[1] = (c_Compute == 1);
+            n_wen_param[2] = (c_Compute == 2);
             n_incAddrParam = (n_wen_param[0] || n_wen_param[1] || n_wen_param[2]);
-            "during the first cost function generation, if init unform enabled, flag that"
             
             n_bsp2 = bsp2;
             n_t_B2GenCost = t_B2GenCost;
@@ -378,34 +365,50 @@ always_comb begin: computingBlock
                 // restore the all controle values.
                 n_t_B2Mixer = '1;
                 n_t_B2GenCost = to_B2GenCost;
+                n_cmd = qa_PREPARE; // command prepartion
                 n_agstate = 8'h20; // go to preparation of expectation
             end
 		end
 		8'h20: begin
-			n_cmd = qa_RUNC; 
 			if(en_Expectation) begin
-                n_agstate = 8'h40; 
+			    n_cmd = qa_COMPUTE; 
+                n_agstate = 8'h21; 
                 n_exp_s = 'b00; // initialize expectation acc register
 			end
 			else begin
+			    n_cmd = qa_WAIT; 
                 n_agstate = 8'h80; // skip expectation
 			end
 		end
-		8'h40: begin // expectation 
-			n_cmd = qa_RUNC;
+		8'h21: begin
+            n_cmd = qa_COMPUTE; 
             n_exp_s = 'b01; // activate acc to register
+            n_agstate = 8'h40; // skip expectation
+		end
+		8'h40: begin // expectation 
+			n_cmd = qa_COMPUTE;
+            if(f_L1Addr) begin 
+                n_exp_s = 'b10; // deactivate acc to register, but keep the register's value
+            end
+            else begin 
+                n_exp_s = 'b01;
+            end
 
             if(f_L1PipeExp) begin 
+			    n_cmd = qa_WAIT;
                 n_agstate = 8'h80;
             end
 		end
 		8'h80: begin
 			n_cmd = qa_WAIT;
-            n_agstate = 1;
+            n_agstate = 8'h01;
 		end
 	endcase
-
 	
+    if(ch_agstate)  begin // overwrite the state change.
+        n_cmd = qa_WAIT;
+        n_agstate = b_agstate; 
+    end
 
 end
 
@@ -431,6 +434,7 @@ always_ff @(posedge CLK) begin
         en_Computation <= 0;
         en_Expectation <= 0;
         ch_agstate <= 0;
+        b_agstate <= 0;
     end
     else begin 
         t_B2GenCost <= n_t_B2GenCost; 
@@ -453,7 +457,10 @@ always_ff @(posedge CLK) begin
         en_Computation <= n_en_Computation;
         en_Expectation <= n_en_Expectation;
         ch_agstate <= n_ch_agstate;
+        b_agstate <= nb_agstate;
     end
+    cmd <= n_cmd;
+    exp_s <= n_exp_s;
     v_Flushing <= n_v_Flushing;
     f_L1All <= lf_L2All;
     v_mixer <= n_v_mixer;

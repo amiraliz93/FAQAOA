@@ -117,7 +117,7 @@ mExpectation #(.P(P)) iExpectation
    .p_i(p_ai),  // input
    .H(HGC),     // input
    .r_out(r_exp)    // output register
-)
+);
 
 regPipeline  #(.W_INFO($bits(ag_CI_wire)), .NPipe(2)) P_ci_addr (
    .CLK(CLK),
@@ -138,8 +138,8 @@ addr_gen #(.N_BIT_SWAP_POINTER(N_BIT_SWAP_POINTER), .NM(NM)) addr_gen_inst(
    .en_CostF_out(ag_info[1]),
    .s_exp_out(ag_info[2]),
    .mixSwitch_out(ag_info[4:3]),
-   .incAddrParam_out(ag_info[5]);
-   .wen_param_out(ag_info[8:6]);
+   .incAddrParam_out(ag_info[5]),
+   .wen_param_out(ag_info[8:6]),
    .cmd_out(ag_info[9+:8]),
    .cAddrGC_out(ag_info[29+:NM]),
    // connected to bit_swap
@@ -160,8 +160,8 @@ qaoa_system2 #(.NM(NM), .NG(NG), .P(P), .NBRAM(NBRAM),  .L_BRAM_R(L_BRAM_R)) qs2
    .enCostF_in(bs_infoR[1]),
    .s_exp_in(bs_infoR[2]),
    .mixSwitch_in(bs_infoR[4:3]),
-   .incAddrParam_in(bs_infoR[5]);
-   .wen_param_in(bs_infoR[8:6]);
+   .incAddrParam_in(bs_infoR[5]),
+   .wen_param_in(bs_infoR[8:6]),
    .cmd_in(bs_infoR[9+:8]),
    
     //------------------------------------------------------------------------

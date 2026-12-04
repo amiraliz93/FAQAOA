@@ -52,11 +52,12 @@ module qaoa_system2#(
     input [1:0] mixSwitch_in, 
     input enPipe_in,
     input enCostF_in,
-	input incAddrParam_in;
-    input [2:0] wen_param_in;
-	input [7:0] cmd_in; 
+	input incAddrParam_in,
+    input [2:0] wen_param_in,
+    input [7:0] cmd_in,
     input [NM-1:0] swapped_cAddr_in,  // Address INTERFACE (FOR MIXER,
     input [NM-1:0] cAddrCF_in, // Address INTERFACE (FOR COST FUNCTION GEN)
+    input [1:0] s_exp_in,
     //------------------------------------------------------------------------
     // MEMORY INTERFACE from Control Interface
     //------------------------------------------------------------------------
@@ -92,7 +93,7 @@ module qaoa_system2#(
     //------------------------------------------------------------------------
 
     input [P-1:0] r_exp_in,
-	output reg [1:0] s_exp_out;
+	output reg [1:0] s_exp_out,
 
     //------------------------------------------------------------------------
     // COST HAMILTONIAN INTERFACE
@@ -123,16 +124,7 @@ module qaoa_system2#(
     output reg [NM-1:0] bram_H_addr [NBRAM],
     output reg [NG-1:0] bram_G_addr
 );
-//============================================================================
-// LOCALPARAMS - Internal Constants
-//============================================================================
-//----------------------------------------------------------------------------
-// QAOA State Machine States
-//----------------------------------------------------------------------------
-localparam qa_WAIT  = 8'h1;   // Waiting for command from ntu_smachine
-localparam qa_PREPARE   = 8'h2;   // Running QAOA layer initialization
-localparam qa_COMPUTE  = 8'h8;   // Executing mixer operation
-localparam qa_INITIALIZE  = 8'h10;   // Executing mixer operation
+`include "parameters.svh"
 
 localparam W_REQ_BASE = NM + 8;
 localparam LATENCY_BRAM = L_BRAM_R + 1; // need to add 1, for output register inside this block
@@ -140,14 +132,16 @@ localparam LATENCY_BRAM = L_BRAM_R + 1; // need to add 1, for output register in
 // INTERNAL REGISTERS & SIGNALS
 //============================================================================
 reg [15:0] StatusL;      // Read data valid
-reg [1:0] mixSwitch, 
-reg enPipe,
-reg enCostF,
+reg [1:0] mixSwitch;
+reg enPipe;
+reg enCostF;
 reg incAddrParam;
 reg [2:0] wen_param;
 reg [7:0] cmd; 
-reg [NM-1:0] swapped_cAddr,  // Address INTERFACE (FOR MIXER,
-reg [NM-1:0] cAddrCF, // Address INTERFACE (FOR COST FUNCTION GEN)
+reg [NM-1:0] swapped_cAddr;  // Address INTERFACE (FOR MIXER,
+reg [NM-1:0] cAddrCF; // Address INTERFACE (FOR COST FUNCTION GEN)
+reg [1:0] s_exp;
+logic [1:0] n_s_exp_out;
 //----------------------------------------------------------------------------
 // BRAM Access Registers (from ntu_smachine)
 //----------------------------------------------------------------------------
@@ -234,7 +228,7 @@ logic [P-1:0] n_pInit_i;      // Next test register value
 reg [P-1:0] testReg;          // Test register for debug reads/writes
 logic [P-1:0] n_testReg;      // Next test register value
 
-reg [P-1:0] r_exp,
+reg [P-1:0] r_exp;
 
 always_comb begin: memorySwitchingBlock
 
@@ -268,7 +262,6 @@ always_comb begin: memorySwitchingBlock
     n_mix_switch = '0;
     n_HGC = 'd0;
 
-    n_f_run_Computation = f_run_Computation;
     n_bram_gammaQ = b_gamma;
     n_bram_cosbQ =  b_cosb;
     n_bram_sinbQ = b_sinb;
@@ -300,49 +293,49 @@ always_comb begin: memorySwitchingBlock
 
         // READ OPERATIONS (based on r_addr[63:56])
         case(ci_addr[P-1:P-8])
-        1: begin //read the state
+        8'h01: begin //read the state
             n_r_data[7:0] = cmd;
-            n_r_data[P-1:8] = '0;
+            n_r_data[P-1:8] = 'd0;
             n_r_vd = r_req;
         end
-        2: begin
+        8'h02: begin
             n_r_data[41:0] = CompCounter;
-            n_r_data[P-1:42] = '0;
+            n_r_data[P-1:42] = 'd0;
             n_r_vd = r_req;
         end
-        4: begin // Hamiltonian
+        8'h04: begin // Hamiltonian
             n_bram_H_addr[0] = ci_addr[NM-1:0];
             n_bram_reqQ[NM] = r_req;
             n_r_vd = bram_reqR[NM];
             n_r_data = bram_H_data_r[0];
         end
-        8: begin  // read sin(b), cos(b), gamma, I think we will use this function just for debugging.
+        8'h08: begin  // read sin(b), cos(b), gamma, I think we will use this function just for debugging.
             n_bram_G_addr =  ci_addr[NM-1:0];
             n_bram_reqQ[NM+1] = r_req;
             n_r_vd = bram_reqR[NM+1];
             n_r_data = bram_G_data_r;
         end
-        16: begin // read real part of the state vector
+        8'h10: begin // read real part of the state vector
             n_bram_s_addr_r[0] =  ci_addr[NM-1:0]; 
             n_bram_reqQ[NM+2] = r_req;
             n_r_vd = bram_reqR[NM+2];
             n_r_data = bram_sR_data_r[0];
         end 
-        32: begin // read imag part of the state vector
+        8'h20: begin // read imag part of the state vector
             n_bram_s_addr_r[0] =  ci_addr[NM-1:0];
             n_bram_reqQ[NM+3] = r_req;
             n_r_vd = bram_reqR[NM+3];
             n_r_data = bram_sI_data_r[0];
         end 
-        64: begin // get real part of initial state
+        8'h40: begin // get real part of initial state
             n_r_data = pInit_r;
             n_r_vd = 1;
         end
-        66: begin  // get imaginary part of initial state
+        8'h41: begin  // get imaginary part of initial state
             n_r_data = pInit_i;
             n_r_vd = 1;
         end
-		67: begin // get expectation
+		8'h42: begin // get expectation
             n_r_data = r_exp;
             n_r_vd = 1;
 		end
@@ -357,36 +350,36 @@ always_comb begin: memorySwitchingBlock
         
         if(w_req) begin
             case(ci_addr[P-1:P-8])
-            1: begin //write register
+            8'h01: begin //write register
                 n_testReg = w_data;
             end
-            2: begin 
+            8'h02: begin 
                 n_testReg = testReg + 1;
             end
-            4: begin // write to hamiltonian
+            8'h04: begin // write to hamiltonian
                 n_bram_H_addr[0] = ci_addr[NM-1:0];
                 n_bram_H_data_w[0] = w_data;
                 n_bram_H_wen[0] = 1;
             end
-            8: begin // write to sin(b) cos(b), gamma, 
+            8'h08: begin // write to sin(b) cos(b), gamma, 
                 n_bram_G_addr = ci_addr[NM-1:0];
                 n_bram_G_data_w = w_data;
                 n_bram_G_wen = 1;
             end
-            16: begin // write to real part of state vector
+            8'h10: begin // write to real part of state vector
                 n_bram_s_addr_w[0] = ci_addr[NM-1:0];
                 n_bram_sR_data_w[0] = w_data;
                 n_bram_sR_wen[0] = 1;
             end 
-            32: begin // write to imaginary part of state vector
+            8'h20: begin // write to imaginary part of state vector
                 n_bram_s_addr_w[0] = ci_addr[NM-1:0];
                 n_bram_sI_data_w[0] = w_data;
                 n_bram_sI_wen[0] = 1;
             end 
-            64: begin 
+            8'h40: begin 
                 n_pInit_r = w_data;
             end
-            65: begin 
+            8'h41: begin 
                 n_pInit_i = w_data;
             end
             default: begin 
@@ -548,6 +541,7 @@ always@(posedge CLK) begin
     mix_info <= n_mix_info;
     mix_switch <= n_mix_switch;
     HGC <= n_HGC;
+    s_exp_out <= n_s_exp_out;
 
     // BRAM control
     bram_sR_wen <= n_bram_sR_wen;
@@ -572,7 +566,7 @@ always@(posedge CLK) begin
     cAddrCF <= cAddrCF_in;
 
     r_exp <= r_exp_in;
-
+    s_exp <= s_exp_in;
     // Debug
     StatusL[7:0] <= cmd_in[7:0];
     StatusL[15:9] <= 7'(P5pointer);
