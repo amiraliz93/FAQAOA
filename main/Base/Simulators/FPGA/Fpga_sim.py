@@ -89,7 +89,7 @@ class FpgaDriver:
     qa_COMPUTE = 8    # Run QAOA layer
     qa_INITIALIZE = 16   # Initialize QAOA system
 
-    # BRAM address
+
     #BRAM_CONFIG     = 0x4000000000000000  # Config registers (NQ, NS, Np)
     BRAM_COUNTER    = 0x0200_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
     BRAM_COST_FUNC  = 0x0400_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
@@ -101,7 +101,6 @@ class FpgaDriver:
     BRAM_UINIT_IMAG = 0x4100_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     BRAM_EXP_REG    = 0x4200_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     #BRAM_CONFIG_STEP = 0x0100000000000000      # Address step for config registers
-
     BoardFrequency = 320_000_000 # 320 MHz
 
     counter = 0
@@ -316,7 +315,7 @@ class FpgaDriver:
             f.write(f"integer seed = {self.t_params.get('seed',0)};\n")
             f.write(f"// Version {random.random()}, {datetime.datetime.now()}\n")
             f.write(f"localparam ND={ND};\n")
-            f.write(f"logic [7: 0] data_array [ND-1] = '{{\n")
+            f.write(f"logic [7: 0] data_array [{ND}] = {{\n")
             for i, b in enumerate(data_array):
                 # ensure b is bytes
                 if isinstance(b, int):
@@ -445,7 +444,22 @@ class FpgaDriver:
         v = int.from_bytes(d, "little", signed=True)
         self._last_word = v #raw Q3.61 word, kept by read_result in last_words
         return v / float(1 << self.FIX_N) # the two's-complement adjustment for signed Q3.61
-    
+
+
+    def _fetch_fx59(self):
+        if not self.connected: # Shibata removed ser condition
+            raise RuntimeError("Not connected to any backend")
+        if self.port == "":
+            # generate a dummy output
+            v = self._float_to_fixed_q559(0.0)
+            d = self._convert_byte(v, 8, signed=True)
+        else:
+            d = self.ser.read(8)
+        if len(d) != 8:
+            raise RuntimeError(f"Expected 8 bytes from FPGA, got {len(d)}")
+        v = int.from_bytes(d, "little", signed=True)
+        self._last_word = v #raw Q3.61 word, kept by read_result in last_words
+        return v / float(1 <<  59) # the two's-complement adjustment for signed Q3.61
     def _fetch_8Bytes(self):
         if not self.connected: # Shibata removed ser condition
             raise RuntimeError("Not connected to any backend")
@@ -496,6 +510,7 @@ class FpgaDriver:
         if ok:
             self._last_cost = np.array(diag_hamiltonian, copy=True)
         return ok
+
     def _batch_bytes(self, data):
         """Fast I/O: add one write to the batch, leaving out bytes that change nothing on the board
         (control_interface.sv: WRITE_T2RAM writes rT to BRAM[rA] and INC_A changes only rA):
@@ -735,7 +750,33 @@ class FpgaDriver:
             print(f"✗ Error reading result: {e}")
             return np.ones(n_states, dtype=np.complex128) / np.sqrt(n_states)
 
-        
+
+    def _read_result_expectation(self):
+            """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
+            replies read at once, instead of one round trip per amplitude. Raises on a short read."""
+
+            result = np.float64(0)
+            # cycle counter, as in read_result
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(self.BRAM_EXP_REG)
+            self._send_opcode(self.OP_MOV_T2A)
+            self._send_opcode(self.OP_READ_RAM2U)
+            self._send_opcode(self.OP_FETCH8U)
+            result = self._fetch_fx59()
+            # Q5.59 fixed -format 
+            
+            # read the counter
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(self.BRAM_COUNTER)
+            self._send_opcode(self.OP_MOV_T2A)
+            self._send_opcode(self.OP_READ_RAM2U)
+            self._send_opcode(self.OP_FETCH8U)
+            self.counter = self._fetch_ui64()
+            self.ctime = self.counter/self.BoardFrequency
+
+            
+            return result
+           
     READ_WINDOW = 16   # amplitudes per request: 48 request bytes and 128 reply bytes fit the 256-byte UART buffer, leaving room for the 8-byte address and 8-byte counter read
     def _read_result_fast(self, n_states):
         """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
@@ -766,19 +807,6 @@ class FpgaDriver:
         self.ctime = self.counter / self.BoardFrequency
         return result
     
-    def _read_result_expectation(self):
-            """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
-            replies read at once, instead of one round trip per amplitude. Raises on a short read."""
-
-            result = np.float64(0)
-            # cycle counter, as in read_result
-            self._send_opcode(self.OP_SEND8T)
-            self._send_int64(self.BRAM_EXP_REG)
-            self._send_opcode(self.OP_MOV_T2A)
-            self._send_opcode(self.OP_READ_RAM2U)
-            self._send_opcode(self.OP_FETCH8U)
-            result = self._fetch_uXXXXx()
-            return result
     def disconnect(self):
         """Disconnect from FPGA"""
         if self.connected:
@@ -836,8 +864,7 @@ class FPGASimulator(Sim_Base):
         n_qubits: int,
         costs: CostsType | None = None,
         terms: TermsType | None = None,
-        fpga_config: dict | None = None,
-    ) -> None:
+        fpga_config: dict | None = None) -> None:
         """
         Initialize FPGA-based QAOA simulator
         
@@ -867,6 +894,12 @@ class FPGASimulator(Sim_Base):
         # Initialize driver - create instance of FPGA Driver
         self.fpga = FpgaDriver(fpga_config=self.fpga_config)
         self.connected = False
+
+        self.get_state = fpga_config.get("get_state", True)
+        if not isinstance(self.get_state, bool):
+            raise TypeError("get_state must be a bool")
+
+
 
     def _diag_from_terms(self, terms: TermsType) -> np.ndarray:
         """
@@ -933,13 +966,9 @@ class FPGASimulator(Sim_Base):
     
     
     
-    def simulate_qaoa(
-        self,
-        gammas: ParamType,
-        betas: ParamType,
+    def simulate_qaoa(self, gammas: ParamType, betas: ParamType,              
         sv0: np.ndarray | None = None,
-        **kwargs,
-    ) -> np.ndarray:
+        **kwargs) -> np.ndarray | tuple[np.ndarray, np.bool]:
 
 #       # chekc len of gamma and beta
         if len(gammas) != len(betas):
@@ -998,7 +1027,14 @@ class FPGASimulator(Sim_Base):
             
             # Read result
             t0 = time.perf_counter()
-            result = self.fpga.read_result(self.n_states)  
+            #if get_state: # normal case: expected state vectore from Board
+
+            if self.get_state:
+                result = self.fpga.read_result(self.n_states) 
+            
+            else:
+                result = self.fpga._read_result_expectation()
+
             self.timings["read_result"] = time.perf_counter() - t0
             return result 
         except Exception as e:
@@ -1035,6 +1071,7 @@ class FPGASimulator(Sim_Base):
         """
         if costs is None:
             costs = self._hc_diag
+
         probs = np.abs(result) ** 2
         expectation = np.sum(costs * probs)
         return -expectation if optimization_type == "max" else expectation

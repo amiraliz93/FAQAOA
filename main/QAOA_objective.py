@@ -1,6 +1,7 @@
 from __future__ import annotations
 from calendar import c
 import numpy as np
+from numpy.random import get_state
 from qiskit import transpile
 from qiskit.quantum_info import Statevector
 from qiskit_aer import Aer
@@ -209,6 +210,8 @@ def get_qaoa_objective(
     if N is None: 
         raise ValueError("N must be specified if G is not provided")
     simulator = simulator.upper()
+
+
     # 2. QISKIT SIMULATOR
 # ============================================
 #  Qiskit edge case
@@ -263,15 +266,28 @@ def get_qaoa_objective(
 
     def objective_fun(*args):
         gamma, beta = parameter_utils.convert_to_gamma_beta(*args, parameterization=parameterization)
-
+        get_state = fpga_config.get("get_state", True)
+        if not isinstance(get_state, bool):
+            raise TypeError("get_state must be a bool")
+        
         result = sim.simulate_qaoa(gamma, beta, initial_state, n_trotters=n_trotters)
-        objective_fun.last_result = result #  kept for callers that need the state
         if objective == "expectation":
-            return sim.get_expectation(result, costs=precomputed_costs, preserve_state=False, optimization_type=optimization_type)
+            if get_state: # get state from FPGA simulator
+                objective_fun.last_result = result #  kept for callers that need the state                    expectation = sim.get_expectation(result, costs=precomputed_costs, preserve_state=False, optimization_type=optimization_type)
+                expectation= sim.get_expectation(result, costs=precomputed_costs, preserve_state=False, optimization_type=optimization_type)
+            else: 
+                objective_fun.last_result = None
+                expectation = result # result is the expectation value
+            return expectation
+
 
         elif objective == "overlap":
-            overlap = sim.get_overlap(result, costs=precomputed_costs, indices=bitstring_loc, preserve_state=False, optimization_type=optimization_type)
-            return 1 - overlap
+            if fpga_config.get("get_state", True): # get state from FPGA simulator
+                result = sim.simulate_qaoa(gamma, beta, initial_state, n_trotters=n_trotters)
+                overlap = sim.get_overlap(result, costs=precomputed_costs, indices=bitstring_loc, preserve_state=False, optimization_type=optimization_type)
+                return 1 - overlap
+            else:
+                raise ValueError("Overlap objective requires get_state=True to compute the overlap with optimal states")
         else:
             raise ValueError(f"Unknown objective: {objective}")
     objective_fun.sim = sim 
