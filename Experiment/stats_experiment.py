@@ -67,11 +67,11 @@ SHOW_RESULTS = HERE / "show_results.py"
 # ---------------------------------------------------------------- settings
 PORT = ""
 NOTE = ("FTDI latency timer 1 ms; board <TR5-5SGXEABN3F4513YY>; bitstream GOLDEN_TOP; "  f"run on {time.strftime('%Y-%m-%d %H:%M:%S')}")
-SIM = "fpga"            # "fpga", or "aer" (Qiskit Aer on the CPU; Max-Cut jobs only, no board needed)
+SIM = "aer"            # "fpga", or "aer" (Qiskit Aer on the CPU; Max-Cut jobs only, no board needed)
 FAST_IO = True          # FPGA only: the driver's fast_io option (same commands, sent in blocks)
 EXACT_WORDS = True      # FPGA only: the driver's exact_words option (no Q3.61 scaling, raw words)#
 GET_STATE = False        # FPGA only: True = read the statevector, False = get expectation value from Board
-
+compute_uniform_init =  True 
 
 RUN_TIMING = True      # random-problem jobs are skipped with Aer anyway (for FPGA only)
 RUN_MAXCUT = False       # Max-Cut graphs: FPGA vs C++ accuracy
@@ -128,6 +128,8 @@ failed = []
 for k, job in enumerate(jobs, 1):
     print(f"\n##### run {k} of {len(jobs)}   (elapsed {(time.time() - t0) / 60:.0f} min)")
     cmd = [sys.executable, str(QAOA_EXPERIMENT), "--port", PORT, "--note", NOTE, *map(str, job)]
+    if compute_uniform_init:
+        cmd.extend("--uniform_init", True)
     if SIM == "fpga" and GET_STATE == False:
         cmd.append("--get-state=False")
     if FAST_IO and SIM == "fpga":

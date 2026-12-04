@@ -113,13 +113,13 @@ class FpgaDriver:
         baudrate = fpga_config.get("baudrate", 115200) 
         timeout = fpga_config.get("timeout", 1) 
         RTL_file_path = fpga_config.get("RTL_file_path", "all_test_cmd.sv") 
-        compute_uniform_init = fpga_config.get("compute_uniform_init", True) 
+        uniform_init = fpga_config.get("uniform_init", True) 
         compute_main = fpga_config.get("compute_main", True) 
-        compute_expectation = fpga_config.get("compute_expectation", True) 
+        get_state = fpga_config.get("get_state", True) 
 
-        self.compute_uniform_init = compute_uniform_init
+        self.uniform_init = uniform_init
         self.compute_main = compute_main
-        self.compute_expectation = compute_expectation
+        self.get_state = get_state
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
@@ -407,7 +407,8 @@ class FpgaDriver:
             (self.AG_SET_L1Qbit,       t['L1Qbit']),
             (self.AG_SET_AddrMask,     t['AddrMask']),
             (self.AG_SET_tb_B2Mixer,   t['tb_B2Mixer']),
-            (self.AG_SET_t_L2Compute,  t['t_L2Compute'])
+            (self.AG_SET_t_L2Compute,  t['t_L2Compute']),
+            (self.AG_SET_t_L2PipeExp,  t['t_L2PipeExp'])
         ]
         for ag_addr, ag_val in ag_map:
             self._send_opcode(self.OP_SEND1T)
@@ -638,7 +639,7 @@ class FpgaDriver:
                 self._send_opcode(self.OP_SEND8T); self._send_fixed(int(fix_H[i]))
                 self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
 
-            if self.compute_uniform_init:
+            if self.uniform_init:
                 print("initializing with uniform distribution")
                 for address, value in ((self.BRAM_UINIT_REAL, fix_sv0_r), 
                                     (self.BRAM_UINIT_IMAG, fix_sv0_i)):
@@ -667,26 +668,30 @@ class FpgaDriver:
             return False
         
     def execute(self, p):
-            if not self.connected:
-                raise RuntimeError("Not connected to FPGA")
-            try:
-                sOperation = (int(self.compute_uniform_init) << 0) | (int(self.compute_main) << 1) | (int(self.compute_expectation) << 2) # operation flag
-                self._send_opcode(self.OP_SEND1T); 
-                self._send_byte(sOperation)
-                self._send_byte(self.OP_WRITE_T2_AG) # set operation flags
-                self._send_opcode(self.OP_Start_Operation)
-                print("waiting the computation...")
-                done = self._wait_for_fpga(timeout=int(1e12))
-                if not done:
-                    print("✗ FPGA did not signal completion")
-                    return False
-
-                #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
-                #self._send_opcode(self.OP_SEND_CMD)
-                return True
-            except Exception as e:
-                print(f"✗ Execution error: {e}")
+        if not self.connected:
+            raise RuntimeError("Not connected to FPGA")
+        try:
+            sOperation = (int(self.uniform_init) << 0) | (int(self.compute_main) << 1) | (int(self.get_state) << 2) # operation flag
+            
+            self._send_opcode(self.OP_SEND1T)
+            self._send_byte(self.AG_SET_Operations)          
+            self._send_opcode(self.OP_MOV_T2A)
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(sOperation & ((1 << 64) - 1))
+            self._send_opcode(self.OP_WRITE_T2_AG)
+            self._send_opcode(self.OP_Start_Operation)
+            print("waiting the computation...")
+            done = self._wait_for_fpga(timeout=int(1e12))
+            if not done:
+                print("✗ FPGA did not signal completion")
                 return False
+
+            #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
+            #self._send_opcode(self.OP_SEND_CMD)
+            return True
+        except Exception as e:
+            print(f"✗ Execution error: {e}")
+            return False
 
     def read_result(self, n_states):
         """

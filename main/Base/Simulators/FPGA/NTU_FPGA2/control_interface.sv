@@ -97,9 +97,6 @@ logic [3:0] n_rPos;      // next byte position
 reg [3:0] fetchMaxPos;   //Max bytes to fetch (0=1 byte, 7=8 bytes)
 logic [3:0] n_fetchMaxPos;    // Next max position
 
-reg [10:0] rBRPos; // position to store the byte 
-logic [10:0] n_rBRPos; // position to store the byte  // Next BRAM transmit position
-
 
 //--------------------- Store/TX Sub-state Mchine
 reg [2:0] storeState;           //Current strore state
@@ -215,7 +212,6 @@ always_comb begin: main_StateBlock
       tf_data = '0;                        // No TX FIFO write by default
       tf_write = '0;                       // TX FIFO write disabled
       n_rPos = rPos;                      // Keep receive position
-      n_rBRPos = rBRPos;                  // Keep BRAM receive position
       
       n_ag_Param = '0;                    // BRAM write data = rT
       n_ag_addr_Param = '0;               // BRAM write data = rT
@@ -251,7 +247,6 @@ always_comb begin: main_StateBlock
             // FETCH_WAIT: Waiting for FIFO to have data
             FETCH_WAIT: begin
                   n_rPos = rPos;     // Hold position
-                  n_rBRPos = rBRPos; // Hold BRAM position
             end
             // FETCH_GETOP: Getting operation code from FIFO
 
@@ -263,7 +258,6 @@ always_comb begin: main_StateBlock
             // Default case
             default: begin
                   n_rPos = '0;             // Reset positions
-                  n_rBRPos = '0;
             end
             endcase
       end
@@ -364,19 +358,18 @@ always_comb begin: main_StateBlock
                   n_state = s_WRITE_BRAM;     // Go to BRAM write state
                   n_ag_Param = rT[NM-1:0];                    // BRAM write data = rT
                   n_ag_addr_Param = rA[7:0];               // BRAM write data = rT
-                  n_state = s_IDLE;           // Return to idle on error
             end
             OP_Start_Operation: begin 
                   n_ag_wen = 1;
                   n_ag_Param = 8'h02;
                   n_ag_addr_Param = AG_SET_STATE;
-                  n_state = s_IDLE;           // Return to idle on error
+                  n_state = s_WRITE_BRAM;     // Go to BRAM write state
             end
             OP_Stop_Operation: begin 
                   n_ag_wen = 1;
                   n_ag_Param = 8'h01;
                   n_ag_addr_Param = AG_SET_STATE;
-                  n_state = s_IDLE;           // Return to idle on error
+                  n_state = s_WRITE_BRAM;     // Go to BRAM write state
             end
             
             // OP_READ_RAM2U: Read BRAM[rA] into rU
@@ -384,7 +377,6 @@ always_comb begin: main_StateBlock
                   // Note: No streaming support as of Sept 2025
                   n_r_req = 1;                // Assert read request
                   n_state = s_READ_BRAM;      // Go to BRAM read state
-                  n_state = s_IDLE;           // Return to idle on error
             end
             
             //--------------------------------------------------------------------
@@ -589,7 +581,6 @@ always @(posedge CLK) begin
             storeState <= n_storeState;  // Update store sub-state
 
             // Position counters
-            rBRPos <= n_rBRPos;
             fetchMaxPos <= n_fetchMaxPos;
             rPos <= n_rPos;
             txPos <= n_txPos;

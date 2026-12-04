@@ -577,6 +577,7 @@ always@(posedge CLK) begin
     cmd <= cmd_in;
     swapped_cAddr <= swapped_cAddr_in; 
     cAddrCF <= cAddrCF_in;
+    mixSwitch <= mixSwitch_in;
 
     r_exp <= r_exp_in;
     s_exp <= s_exp_in;

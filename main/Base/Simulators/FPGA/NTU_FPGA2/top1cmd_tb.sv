@@ -102,7 +102,7 @@ initial begin
 
       for (i = 0; i <ND ; i = i + 1) begin
             tx_data_in <= data_array[i];
-            $fdisplay(fd, "Processing %d -th, data= %d", i, data_array[i]);
+            // $fdisplay(fd, "Processing %d -th, data= %d", i, data_array[i]);
             if(txCount != 0) begin 
                   // need to wait until the data flushed.
                   tx_dv <= 1;
