@@ -95,25 +95,34 @@ def random_problem(NQ, Np, seed=0x22a2037):
     """Random cost diagonal in [-190, 190], angles in [-pi, pi] and a normalised random start
     state: the problem of the first hardware tests (same seed, same numbers)."""
     rnd = random.Random(seed)
-    eps = np.array([rnd.uniform(-190, 190) for _ in range(1 << NQ)])
+    eps = np.array([rnd.uniform(-190, 190) for _ in range(Np)])
+    #eps = np.array([rnd.uniform(0, math.pi) for _ in range(1 << NQ)])
+    #eps *= 1.0 / np.sum(eps)*(1 << NQ)
+    #eps = np.array([180 for _ in range(1 << NQ)])
+    #eps[0] = -180
+    
+    #eps = np.array([0.5 for _ in range(1 << NQ)])
     gammas = np.array([rnd.uniform(-math.pi, math.pi) for _ in range(Np)])
+    #gammas = np.array([1 for _ in range(Np)])
     betas = np.array([rnd.uniform(-math.pi, math.pi) for _ in range(Np)])
+    #betas = np.array([1 for _ in range(Np)])
     sv0 = np.array([complex(rnd.uniform(-1, 1), rnd.uniform(-1, 1)) for _ in range(1 << NQ)])
     return eps, gammas, betas, sv0 / np.linalg.norm(sv0)
 
 def make_problem(args):
     """Returns cost diagonal eps, start state sv0, angles gammas and betas, graph (None for random)."""
         
-    svu = np.full(1 << n, 1 / np.sqrt(1 << n), dtype=complex) #use for 
     if args.mode == "random":
+        svu = np.full(1 << args.NQ, 1 / np.sqrt(1 << args.NQ), dtype=complex) #use for 
         eps, gammas, betas, sv0 = random_problem(args.NQ, args.Np)
         if args.uniform_init:
             return eps, svu, gammas, betas, None
         else:
             return eps, sv0, gammas, betas, None
-        
     G = make_graph(args)
     n = G.number_of_nodes()
+    svu = np.full(1 << n, 1 / np.sqrt(1 << n), dtype=complex) #use for 
+        
     eps = np.asarray(precompute_vectorized_cpu_parallel(get_maxcut_terms(G), 0.0, n), dtype=float)
     # one (gamma, beta) pair per layer: the first layers are the same for every Np
     u = np.random.default_rng(args.angle_seed).uniform(size=(args.Np, 2))
@@ -416,7 +425,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1, help="optimiser starting point")
     ap.add_argument("--verbose", action="store_true", help="show the driver's messages on screen")
     ap.add_argument("--fast-io", action="store_true", help="the driver's fast_io option")
-    ap.add_argument("--uniform_init", type= parse_bool, default=True, metavar="Bool", help="Initializing statevector with uniform dist. (True) or Specified dist. (False)")
+    ap.add_argument("--uniform_init", type=parse_bool, default=True, metavar="Bool", help="Initializing statevector with uniform dist. (True) or Specified dist. (False)")
     ap.add_argument("--get-state", type= parse_bool, default=True, metavar="Bool", help="read the statevector (True) or FPGA expectation (False)")
     ap.add_argument("--exact-words", action="store_true",
                     help="form the H, gamma, cos and sin words in mpmath instead of FP64")
@@ -443,7 +452,6 @@ def main():
     where = "Aer CPU" if aer else "FPGA" + (", fast I/O" if args.fast_io else "")
     print(f"\n=== {what}, n={n}, p={p}, {where}{', COBYLA' if args.optimise else ''}"
           f"  ->  results/simple/{folder.name}")
-
     obj = None
     try:
         obj, evaluate = make_evaluator(args, G, eps, sv0)

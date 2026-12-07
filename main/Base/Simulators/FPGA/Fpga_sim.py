@@ -113,9 +113,9 @@ class FpgaDriver:
         baudrate = fpga_config.get("baudrate", 115200) 
         timeout = fpga_config.get("timeout", 1) 
         RTL_file_path = fpga_config.get("RTL_file_path", "all_test_cmd.sv") 
-        uniform_init = fpga_config.get("uniform_init", True) 
-        compute_main = fpga_config.get("compute_main", True) 
-        get_state = fpga_config.get("get_state", True) 
+        uniform_init = True # fpga_config.get("uniform_init", True) 
+        compute_main = True #fpga_config.get("compute_main", True) 
+        get_state = False # fpga_config.get("get_state", True) 
 
         self.uniform_init = uniform_init
         self.compute_main = compute_main
@@ -671,7 +671,7 @@ class FpgaDriver:
         if not self.connected:
             raise RuntimeError("Not connected to FPGA")
         try:
-            sOperation = (int(self.uniform_init) << 0) | (int(self.compute_main) << 1) | (int(self.get_state) << 2) # operation flag
+            sOperation = (int(self.uniform_init) << 0) | (int(self.compute_main) << 1) | (int(not self.get_state) << 2) # operation flag
             
             self._send_opcode(self.OP_SEND1T)
             self._send_byte(self.AG_SET_Operations)          
@@ -953,6 +953,7 @@ class FPGASimulator(Sim_Base):
             if S:
                 k /= mp.sqrt(2 * mp.mpf(S))
                 words = [int(mp.nint(mp.mpf(float(h)) * k)) for h in H]
+
         return words, S
 
     @staticmethod
