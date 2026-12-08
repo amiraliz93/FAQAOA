@@ -95,7 +95,7 @@ def random_problem(NQ, Np, seed=0x22a2037):
     """Random cost diagonal in [-190, 190], angles in [-pi, pi] and a normalised random start
     state: the problem of the first hardware tests (same seed, same numbers)."""
     rnd = random.Random(seed)
-    eps = np.array([rnd.uniform(-190, 190) for _ in range(Np)])
+    eps = np.array([rnd.uniform(-190, 190) for _ in range(1 << NQ)])
     #eps = np.array([rnd.uniform(0, math.pi) for _ in range(1 << NQ)])
     #eps *= 1.0 / np.sum(eps)*(1 << NQ)
     #eps = np.array([180 for _ in range(1 << NQ)])
@@ -463,7 +463,7 @@ def main():
     what = f"Max-Cut, {args.graph} graph" if maxcut else "random problem"
     where = "Aer CPU" if aer else "FPGA" + (", fast I/O" if args.fast_io else "")
     print(f"\n=== {what}, n={n}, p={p}, {where}{', COBYLA' if args.optimise else ''}"
-          f"  ->  results/new/{folder.name}")
+          f"  ->  results/simple/{folder.name}")
     obj = None
     try:
         obj, evaluate = make_evaluator(args, G, eps, sv0)

@@ -71,7 +71,7 @@ NOTE = ("FTDI latency timer 1 ms; board <TR5-5SGXEABN3F4513YY>; bitstream GOLDEN
 SIM = "fpga"            # "fpga", or "aer" (Qiskit Aer on the CPU; Max-Cut jobs only, no board needed)
 FAST_IO = True          # FPGA only: the driver's fast_io option (same commands, sent in blocks)
 EXACT_WORDS = True      # FPGA only: the driver's exact_words option (no Q3.61 scaling, raw words)#
-GET_STATE    = True    # FPGA only: True = read the statevector, False = get expectation value from Board
+GET_STATE    = False    # FPGA only: True = read the statevector, False = get expectation value from Board
 uniform_init =  True 
 
 RUN_TIMING = True      # random-problem jobs are skipped with Aer anyway (for FPGA only)
@@ -86,8 +86,8 @@ GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
 jobs = []
 if RUN_TIMING:                                    # only for the FPGA
     # about 2.5 h with the 1 ms latency timer
-    for NQ, NP in [(6,64)]:
-            jobs.append(["--mode", "random", "--NQ", NQ, "--Np", NP, "--exact-words"])
+    for NQ, NP in [(6,3)]:
+            jobs.append(["--mode", "random", "--NQ", NQ, "--Np", NP])
     # earlier timing jobs:
     # for NQ in [10, 14]: for NP in [2, 8, 16, 32]: ["--mode", "random", "--NQ", NQ, "--Np", NP, "--repeats", 5]
     # ["--mode", "random", "--NQ", 16, "--Np", 1, "--repeats", 4]     (5 runs at n = 16 in total)
