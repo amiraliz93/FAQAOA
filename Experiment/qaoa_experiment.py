@@ -62,7 +62,7 @@ LOG = None          # driver.log of this run, opened in main()
 # Columns of the results files (show_results.py and plot.py read them by name).
 RUN_COLS = ("time,note,code_id,mode,graph,degree,graph_seed,NQ,Np,io,repeat,counter,T_run_s,t_load_s,"
             "t_exec_s,t_read_s,t_eval_s,t_io_s,model_cycles,delta_2,delta_inf,mae,expectation,"
-            "expectation_cpp,approx_ratio,p_best_cut,gammas,betas,folder,sim,device,aer_version").split(",")
+            "expectation_cpp,abs_diff,err_norm,expectation_aer,approx_ratio,p_best_cut,gammas,betas,folder,sim,device,aer_version").split(",")
 OPT_COLS = ("time,note,code_id,mode,graph,degree,graph_seed,NQ,Np,io,seed,eval,counter,T_run_s,t_load_s,"
             "t_exec_s,t_read_s,t_eval_s,t_io_s,t_cpp_s,expectation,expectation_cpp,abs_diff,approx_ratio,"
             "gammas,betas,sim,device,aer_version").split(",")
@@ -231,21 +231,24 @@ def cpp(eps, sv0, gammas, betas, folder, scaled):
         H, g = eps, np.asarray(gammas) / (2 * np.pi)
     return cpp_reference(sv0, H, g, np.cos(betas), np.sin(betas), workdir=folder, quiet=True)
 
+def aer_expectation(G, gammas, betas, folder):
+    """<cut> from Qiskit Aer, same graph and angles (FPGA convention, so gamma_Q = -2*gamma)."""
+    obj = get_qaoa_objective(G=G, simulator="qiskit", parameterization="gamma beta")
+    with chdir(folder), quiet():        # keeps Aer's statistics.txt block out of results/simple
+        return -float(obj(-2 * np.asarray(gammas), np.asarray(betas)))
 
 # ---------------------------------------------------------------- 3. results
-def compare(state, ref, eps, maxcut, E=None):
-    """Accuracy against the C++ reference. With state=None (--get-state False) the board gave only
-    the expectation value E: the per-amplitude metrics and p_best_cut are left empty."""
-    E_cpp = np.dot(eps, np.abs(ref) ** 2)
-    if state is None:
-        return {"expectation": E, "expectation_cpp": E_cpp, "approx_ratio": E / eps.max() if maxcut else ""}
-    d = state - ref
-    prob = np.abs(state) ** 2
-    out = {"delta_2": np.linalg.norm(d), "delta_inf": np.max(np.abs(d)),
-           "mae": 0.5 * (np.mean(np.abs(d.real)) + np.mean(np.abs(d.imag))),   # mean absolute error, re and im
-           "expectation": np.dot(eps, prob), "expectation_cpp": E_cpp}
-    out["approx_ratio"] = out["expectation"] / eps.max() if maxcut else ""     # Max-Cut only
-    out["p_best_cut"] = prob[eps == eps.max()].sum() if maxcut else ""
+def compare(state, ref, eps, maxcut, E):
+    """E = the simulator's <H> (board scalar with --get-state False, else from its state)."""
+    E_cpp = float(np.dot(eps, np.abs(ref) ** 2))
+    out = {"expectation": E, "expectation_cpp": E_cpp, "abs_diff": abs(E - E_cpp),
+           "err_norm": abs(E - E_cpp) / np.max(np.abs(eps)),        # |dE|/max|eps|
+           "approx_ratio": E / eps.max() if maxcut else ""}
+    if state is not None:
+        d, prob = state - ref, np.abs(state) ** 2
+        out.update(delta_2=np.linalg.norm(d), delta_inf=np.max(np.abs(d)),
+                   mae=0.5 * (np.mean(np.abs(d.real)) + np.mean(np.abs(d.imag))),
+                   p_best_cut=prob[eps == eps.max()].sum() if maxcut else "")
     return out
 
 
@@ -321,6 +324,9 @@ def show_run(row, r, repeats, maxcut):
 def single_runs(args, evaluate, eps, sv0, gammas, betas, G, folder):
     n, p, maxcut, aer = len(eps).bit_length() - 1, len(gammas), G is not None, args.sim == "aer"
     ref, _ = cpp(eps, sv0, gammas, betas, folder, scaled=(args.sim == "fpga"))
+    # NEW: Aer <cut> on the same graph and angles, once per job (it does not change between repeats)
+    E_aer = (aer_expectation(G, gammas, betas, folder)
+             if getattr(args, "ref_aer", False) and maxcut and not aer else "")
     if aer:
         with chdir(folder):                 # one untimed warm-up call (the first call is slower);
             evaluate(gammas, betas)         # its statistics.txt block goes to the run folder
@@ -328,7 +334,8 @@ def single_runs(args, evaluate, eps, sv0, gammas, betas, G, folder):
         value, state, tm = evaluate(gammas, betas)
         E = -value if maxcut else value                 # Max-Cut objective is -<cut>
         row = row_start(args, n, p)
-        row.update(repeat=r, **tm, **compare(state, ref, eps, maxcut, E), gammas=[float(g) for g in gammas],
+        row.update(repeat=r, expectation_aer=E_aer,     # CHANGED: expectation_aer added
+                   **tm, **compare(state, ref, eps, maxcut, E), gammas=[float(g) for g in gammas],
                    betas=[float(b) for b in betas], folder=folder.name)
         append_csv(OUT / "runs.csv", row, RUN_COLS)
         if not aer and state is not None:               # hex dump and MAE need the state
@@ -343,13 +350,18 @@ def single_runs(args, evaluate, eps, sv0, gammas, betas, G, folder):
     if sim is not None:
         sent = getattr(sim.fpga, "sent_words", None) or {}
         words = {f"sent_{k}": np.array(v, dtype=np.int64) for k, v in sent.items()}
+        if not args.get_state:
+            words["exp_word_fpga"] = np.int64(sim.fpga._last_word)   # raw Q5.59 word of <H>/sqrt(2S)
         if getattr(sim.fpga, "last_words", None) is not None:
             words["words_fpga"] = np.asarray(sim.fpga.last_words, dtype=np.int64)
         words["input_words"] = np.array("mpmath" if args.exact_words else "fp64")
+        # NEW: raw Q5.59 word of <H>/sqrt(2S) read from the board (last repeat), for bit-level checks
+        if not args.get_state and getattr(sim.fpga, "_last_word", None) is not None:
+            words["exp_word_fpga"] = np.int64(sim.fpga._last_word)
     result = {"state_aer" if aer else "state_fpga": state} if state is not None else {"expectation_fpga": E}
     np.savez(folder / "data.npz", eps=eps, sv0=sv0, gammas=gammas, betas=betas, **result, state_cpp=ref,
              edges=np.array(list(G.edges())) if maxcut else np.zeros((0, 2)), **words)
-
+    
 
 def optimise(args, evaluate, eps, sv0, maxcut, folder):
     """COBYLA (as in q2test.py) with the FPGA or Aer doing every evaluation; each point is also
@@ -425,10 +437,10 @@ def main():
     ap.add_argument("--seed", type=int, default=1, help="optimiser starting point")
     ap.add_argument("--verbose", action="store_true", help="show the driver's messages on screen")
     ap.add_argument("--fast-io", action="store_true", help="the driver's fast_io option")
+    ap.add_argument("--ref-aer", action="store_true", help="FPGA Max-Cut: also compute <H> on Aer")
     ap.add_argument("--uniform_init", type=parse_bool, default=True, metavar="Bool", help="Initializing statevector with uniform dist. (True) or Specified dist. (False)")
     ap.add_argument("--get-state", type= parse_bool, default=True, metavar="Bool", help="read the statevector (True) or FPGA expectation (False)")
-    ap.add_argument("--exact-words", action="store_true",
-                    help="form the H, gamma, cos and sin words in mpmath instead of FP64")
+    ap.add_argument("--exact-words", action="store_true", help="form the H, gamma, cos and sin words in mpmath instead of FP64")
     ap.add_argument("--sim", choices=["fpga", "aer"], default="fpga", help="aer: Qiskit Aer (CPU), no board")
     args = ap.parse_args()
 
@@ -451,7 +463,7 @@ def main():
     what = f"Max-Cut, {args.graph} graph" if maxcut else "random problem"
     where = "Aer CPU" if aer else "FPGA" + (", fast I/O" if args.fast_io else "")
     print(f"\n=== {what}, n={n}, p={p}, {where}{', COBYLA' if args.optimise else ''}"
-          f"  ->  results/simple/{folder.name}")
+          f"  ->  results/new/{folder.name}")
     obj = None
     try:
         obj, evaluate = make_evaluator(args, G, eps, sv0)
