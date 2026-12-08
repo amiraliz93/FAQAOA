@@ -64,6 +64,7 @@ HERE = Path(__file__).resolve().parent
 QAOA_EXPERIMENT = HERE / "qaoa_experiment.py"
 SHOW_RESULTS = HERE / "show_results.py"
 
+
 # ---------------------------------------------------------------- settings
 PORT = ""
 NOTE = ("FTDI latency timer 1 ms; board <TR5-5SGXEABN3F4513YY>; bitstream GOLDEN_TOP; "  f"run on {time.strftime('%Y-%m-%d %H:%M:%S')}")
@@ -77,7 +78,7 @@ RUN_TIMING = True      # random-problem jobs are skipped with Aer anyway (for FP
 RUN_MAXCUT = False       # Max-Cut graphs: FPGA vs C++ accuracy
 RUN_ACCURACY = False    # Accuracy tests: FPGA vs C++ accuracy
 RUN_OPTIMISE = False    # COBYLA with the FPGA in the loop
-
+REF_AER = True          # FPGA Max-Cut jobs: also get <H> from Aer on the same graph and angles
 # Max-Cut graph used by RUN_MAXCUT and RUN_OPTIMISE ("regular", "complete", "erdos" or "file")
 GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
 
@@ -98,11 +99,11 @@ if RUN_MAXCUT:                                    # about 1.5 h
             jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP])
 
 if RUN_OPTIMISE:
-    for NQ in [6]: #[8, 10, 12]:
-        for NP in [1]: # [1, 2, 3]:
-            for seed in range(1, 3):
+    for NQ in [6, 10, 12]: #[8, 10, 12]:
+        for NP in [1, 2, 3]: # [1, 2, 3]:
+            for seed in range(1, 100):
                 jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP,
-                             "--optimise", "--budget", 20, "--seed", seed])
+                             "--optimise", "--budget", 100, "--seed", seed])
 
 if RUN_ACCURACY:
     for NQ in range(2, 16):
@@ -129,13 +130,15 @@ for k, job in enumerate(jobs, 1):
     print(f"\n##### run {k} of {len(jobs)}   (elapsed {(time.time() - t0) / 60:.0f} min)")
     cmd = [sys.executable, str(QAOA_EXPERIMENT), "--port", PORT, "--note", NOTE, *map(str, job)]
     if uniform_init:
-        cmd.extend(["--uniform_init", "True"])
-    if SIM == "fpga" and GET_STATE == False:
-        cmd.append("--get-state=False")
-    if FAST_IO and SIM == "fpga":
-        cmd.append("--fast-io")
-    if EXACT_WORDS and SIM == "fpga":
-        cmd.append("--exact-words")
+        cmd.extend(["--uniform_init", str(uniform_init)])
+    if SIM == "fpga":
+        cmd.extend(["--get-state", str(GET_STATE)])
+        if FAST_IO:
+            cmd.append("--fast-io")
+        if EXACT_WORDS:
+            cmd.append("--exact-words")
+        if REF_AER and job[:2] == ["--mode", "graph"]:
+                cmd.append("--ref-aer")
     if subprocess.run(cmd).returncode != 0:
         failed.append(" ".join(map(str, job)))
 

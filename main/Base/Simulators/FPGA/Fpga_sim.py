@@ -113,9 +113,10 @@ class FpgaDriver:
         baudrate = fpga_config.get("baudrate", 115200) 
         timeout = fpga_config.get("timeout", 1) 
         RTL_file_path = fpga_config.get("RTL_file_path", "all_test_cmd.sv") 
-        uniform_init = True # fpga_config.get("uniform_init", True) 
+        uniform_init =  fpga_config.get("uniform_init", True) 
         compute_main = True #fpga_config.get("compute_main", True) 
-        get_state = False # fpga_config.get("get_state", True) 
+        #get_state = False # fpga_config.get("get_state", True) 
+        get_state = fpga_config.get("get_state", False)
 
         self.uniform_init = uniform_init
         self.compute_main = compute_main
