@@ -29,9 +29,6 @@ reg ag_wen;
 
 wire ag_enPipe;
 wire ag_enCostF;
-reg f_run_Computation;
-wire f_L1Computation; // last 1 clock before the computation ends.
-wire [15:0] ag_en_Inits;
 wire [1:0] ag_mixSwitch;
 
 wire [NM-1:0] cAddr;       // Next address counter
@@ -39,6 +36,10 @@ wire [NM-1:0] cAddrGC;     // Next address counter
 wire [N_BIT_SWAP_POINTER-1:0] bsp1;
 wire [N_BIT_SWAP_POINTER-1:0] bsp2;
 wire [31:0] version;
+wire [1:0] s_exp_out;
+wire incAddrParam;
+wire [2:0] wen_param;
+wire [7:0] cmd_out;
 // we need transmitter and receiver to tset state machine (ntu_smachine)
 addr_gen #(.N_BIT_SWAP_POINTER(N_BIT_SWAP_POINTER), .NM(NM)) addr_gen_inst(
    .CLK(CLK),
@@ -50,37 +51,28 @@ addr_gen #(.N_BIT_SWAP_POINTER(N_BIT_SWAP_POINTER), .NM(NM)) addr_gen_inst(
    // connected to qaoa_system
    .en_Pipe_out(ag_enPipe),
    .en_CostF_out(ag_enCostF),
-   .f_run_Computation_in(f_run_Computation),
-   .f_L1Computation_out(f_L1Computation),
-   .en_Inits_out(ag_en_Inits),
+   .s_exp_out(s_exp_out),
    .mixSwitch_out(ag_mixSwitch),
+   .incAddrParam_out(incAddrParam),
+   .wen_param_out(wen_param),
+   .cmd_out(cmd_out),
    .cAddrGC_out(cAddrGC),
-   .cAddr_out(cAddr),
    // connected to bit_swap
+   .cAddr_out(cAddr),
    .bsp1_out(bsp1),
    .bsp2_out(bsp2),
-   .version(version)
+   .version(version) 
 )
 ;
 `include "all_test_cmd.sv"  // The contents of the file will be expanded here.
+`include "parameters.svh"  // The contents of the file will be expanded here.
 
-localparam AG_SET_t_L2Addr   = 0;
-localparam AG_SET_t_L2PipeGC = 1;
-localparam AG_SET_tb_B2GenCost= 2;
-localparam AG_SET_t_L2Pipe  = 3;
-localparam AG_SET_nPLayer   = 4;
-localparam AG_SET_L1Qbit    = 5;
-localparam AG_SET_AddrMask  = 6;
-localparam AG_SET_t_B2GenCost  = 7;
-localparam AG_SET_t_B2Mixer  = 8;
-localparam AG_SET_t_L2Compute  = 9;
 integer i;
 
 // test for transmitter
 initial begin 
     RST <= 0;
     CLK <= 0;
-    f_run_Computation <= 0;
     ag_wen <= 0;
  
     // Apply reset
@@ -120,19 +112,29 @@ initial begin
     ag_Param <= t_B2GenCost; // need to wait first 16 cyclea, so that qaoa_system2.sv can load cos, sin, gamma.
     ag_wen <= 1;
     #CLOCKWIDTH
-    ag_addr_Param <= AG_SET_t_B2Mixer;
+    ag_addr_Param <= AG_SET_tb_B2Mixer;
     ag_Param <= tb_B2Mixer; // need to wait first 16 cyclea, so that qaoa_system2.sv can load cos, sin, gamma.
     ag_wen <= 1;
     #CLOCKWIDTH
     ag_addr_Param <= AG_SET_t_L2Compute;
-    ag_Param <= tb_B2Mixer; // need to wait first 16 cyclea, so that qaoa_system2.sv can load cos, sin, gamma.
+    ag_Param <= t_L2Compute; // need to wait first 16 cyclea, so that qaoa_system2.sv can load cos, sin, gamma.
     ag_wen <= 1;
     #CLOCKWIDTH
-    f_run_Computation <= 1;
-    ag_wen <= 0;
+    ag_addr_Param <= AG_SET_t_L2PipeExp;
+    ag_Param <= t_L2PipeExp; // need to wait first 16 cyclea, so that qaoa_system2.sv can load cos, sin, gamma.
+    ag_wen <= 1;
     #CLOCKWIDTH
+    ag_addr_Param <= AG_SET_Operations;
+    ag_Param <= 8'b111; // need to wait first 16 cyclea, so that qaoa_system2.sv can load cos, sin, gamma.
+    ag_wen <= 1;
+    #CLOCKWIDTH
+    ag_addr_Param <= AG_SET_STATE;
+    ag_Param <= 8'h02; // need to wait first 16 cyclea, so that qaoa_system2.sv can load cos, sin, gamma.
+    ag_wen <= 1;
+    #CLOCKWIDTH
+    ag_wen <= 0;
 
-    for(i=0;i<((t_L2Pipe + 2)*(L1Qbit + 2) + tb_B2Mixer)*(nPLayer+2);i = i+1)  begin 
+    for(i=0;i< t_L2Pipe*2 + ((t_L2Pipe + 2)*(L1Qbit + 2) + tb_B2Mixer)*(nPLayer+2) + t_L2PipeExp;i = i+1)  begin 
       #CLOCKWIDTH;
     end
     #CMD_WAIT;
@@ -146,9 +148,4 @@ begin
       CLK <= ~CLK; // clock generation, half period
 end
 
-always @(posedge CLK) begin 
-    if(f_L1Computation) begin 
-        f_run_Computation <= 0;
-    end
-end
 endmodule

@@ -89,18 +89,18 @@ class FpgaDriver:
     qa_COMPUTE = 8    # Run QAOA layer
     qa_INITIALIZE = 16   # Initialize QAOA system
 
-    # BRAM address
+
     #BRAM_CONFIG     = 0x4000000000000000  # Config registers (NQ, NS, Np)
+    BRAM_COUNTER    = 0x0200_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
+    BRAM_COST_FUNC  = 0x0400_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
     BRAM_PARAMS = 0x0800_0000_0000_0000      # Parameters cos(β), sin(β), γ per layer
                   
     BRAM_STATE_REAL = 0x1000_0000_0000_0000      # BRAM[0]: Initial state real components 
     BRAM_STATE_IMAG = 0x2000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     BRAM_UINIT_REAL = 0x4000_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     BRAM_UINIT_IMAG = 0x4100_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
-    BRAM_COST_FUNC  = 0x0400_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
-    BRAM_COUNTER    = 0x0200_0000_0000_0000       # BRAM[2]: Diagonal cost values _hc_diag (2^n values)
+    BRAM_EXP_REG    = 0x4200_0000_0000_0000      # BRAM[1]: Initial state imaginary components (2^n values)
     #BRAM_CONFIG_STEP = 0x0100000000000000      # Address step for config registers
-
     BoardFrequency = 320_000_000 # 320 MHz
 
     counter = 0
@@ -112,14 +112,15 @@ class FpgaDriver:
         port = fpga_config.get("port")
         baudrate = fpga_config.get("baudrate", 115200) 
         timeout = fpga_config.get("timeout", 1) 
-        RTL_file_path = fpga_config.get("RTL_file_path", "all_test_cmd.sv") 
-        compute_uniform_init = fpga_config.get("compute_uniform_init", True) 
-        compute_main = fpga_config.get("compute_main", True) 
-        compute_expectation = fpga_config.get("compute_expectation", True) 
+        RTL_file_path = fpga_config.get("RTL_file_path", os.path.join(FPGA_DIR, "NTU_FPGA", "all_test_cmd.sv")) 
+        uniform_init =  fpga_config.get("uniform_init", True) 
+        compute_main = True #fpga_config.get("compute_main", True) 
+        #get_state = False # fpga_config.get("get_state", True) 
+        get_state = fpga_config.get("get_state", True)     # was False
 
-        self.compute_uniform_init = compute_uniform_init
+        self.uniform_init = uniform_init
         self.compute_main = compute_main
-        self.compute_expectation = compute_expectation
+        self.get_state = get_state
         self.port = port
         self.baudrate = baudrate
         self.timeout = timeout
@@ -315,7 +316,7 @@ class FpgaDriver:
             f.write(f"integer seed = {self.t_params.get('seed',0)};\n")
             f.write(f"// Version {random.random()}, {datetime.datetime.now()}\n")
             f.write(f"localparam ND={ND};\n")
-            f.write(f"logic [7: 0] data_array [{ND}] = {{\n")
+            f.write(f"logic [7: 0] data_array [0:ND-1] = {{\n")
             for i, b in enumerate(data_array):
                 # ensure b is bytes
                 if isinstance(b, int):
@@ -407,7 +408,8 @@ class FpgaDriver:
             (self.AG_SET_L1Qbit,       t['L1Qbit']),
             (self.AG_SET_AddrMask,     t['AddrMask']),
             (self.AG_SET_tb_B2Mixer,   t['tb_B2Mixer']),
-            (self.AG_SET_t_L2Compute,  t['t_L2Compute'])
+            (self.AG_SET_t_L2Compute,  t['t_L2Compute']),
+            (self.AG_SET_t_L2PipeExp,  t['t_L2PipeExp'])
         ]
         for ag_addr, ag_val in ag_map:
             self._send_opcode(self.OP_SEND1T)
@@ -444,7 +446,22 @@ class FpgaDriver:
         v = int.from_bytes(d, "little", signed=True)
         self._last_word = v #raw Q3.61 word, kept by read_result in last_words
         return v / float(1 << self.FIX_N) # the two's-complement adjustment for signed Q3.61
-    
+
+
+    def _fetch_fx59(self):
+        if not self.connected: # Shibata removed ser condition
+            raise RuntimeError("Not connected to any backend")
+        if self.port == "":
+            # generate a dummy output
+            v = self._float_to_fixed_q559(0.0)
+            d = self._convert_byte(v, 8, signed=True)
+        else:
+            d = self.ser.read(8)
+        if len(d) != 8:
+            raise RuntimeError(f"Expected 8 bytes from FPGA, got {len(d)}")
+        v = int.from_bytes(d, "little", signed=True)
+        self._last_word = v #raw Q3.61 word, kept by read_result in last_words
+        return v / float(1 <<  59) # the two's-complement adjustment for signed Q3.61
     def _fetch_8Bytes(self):
         if not self.connected: # Shibata removed ser condition
             raise RuntimeError("Not connected to any backend")
@@ -495,6 +512,7 @@ class FpgaDriver:
         if ok:
             self._last_cost = np.array(diag_hamiltonian, copy=True)
         return ok
+
     def _batch_bytes(self, data):
         """Fast I/O: add one write to the batch, leaving out bytes that change nothing on the board
         (control_interface.sv: WRITE_T2RAM writes rT to BRAM[rA] and INC_A changes only rA):
@@ -622,7 +640,7 @@ class FpgaDriver:
                 self._send_opcode(self.OP_SEND8T); self._send_fixed(int(fix_H[i]))
                 self._send_opcode(self.OP_WRITE_T2RAM); self._send_opcode(self.OP_INC_A)
 
-            if self.compute_uniform_init:
+            if self.uniform_init:
                 print("initializing with uniform distribution")
                 for address, value in ((self.BRAM_UINIT_REAL, fix_sv0_r), 
                                     (self.BRAM_UINIT_IMAG, fix_sv0_i)):
@@ -651,26 +669,30 @@ class FpgaDriver:
             return False
         
     def execute(self, p):
-            if not self.connected:
-                raise RuntimeError("Not connected to FPGA")
-            try:
-                sOperation = (int(self.compute_uniform_init) << 0) | (int(self.compute_main) << 1) | (int(self.compute_expectation) << 2) # operation flag
-                self._send_opcode(self.OP_SEND1T); 
-                self._send_byte(sOperation)
-                self._send_byte(self.OP_WRITE_T2_AG) # set operation flags
-                self._send_opcode(self.OP_Start_Operation)
-                print("waiting the computation...")
-                done = self._wait_for_fpga(timeout=int(1e12))
-                if not done:
-                    print("✗ FPGA did not signal completion")
-                    return False
-
-                #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
-                #self._send_opcode(self.OP_SEND_CMD)
-                return True
-            except Exception as e:
-                print(f"✗ Execution error: {e}")
+        if not self.connected:
+            raise RuntimeError("Not connected to FPGA")
+        try:
+            sOperation = (int(self.uniform_init) << 0) | (int(self.compute_main) << 1) | (int(not self.get_state) << 2) # operation flag
+            
+            self._send_opcode(self.OP_SEND1T)
+            self._send_byte(self.AG_SET_Operations)          
+            self._send_opcode(self.OP_MOV_T2A)
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(sOperation & ((1 << 64) - 1))
+            self._send_opcode(self.OP_WRITE_T2_AG)
+            self._send_opcode(self.OP_Start_Operation)
+            print("waiting the computation...")
+            done = self._wait_for_fpga(timeout=int(1e12))
+            if not done:
+                print("✗ FPGA did not signal completion")
                 return False
+
+            #self._send_opcode(self.OP_SEND1T); self._send_byte(self.qa_WAIT)
+            #self._send_opcode(self.OP_SEND_CMD)
+            return True
+        except Exception as e:
+            print(f"✗ Execution error: {e}")
+            return False
 
     def read_result(self, n_states):
         """
@@ -734,7 +756,33 @@ class FpgaDriver:
             print(f"✗ Error reading result: {e}")
             return np.ones(n_states, dtype=np.complex128) / np.sqrt(n_states)
 
-        
+
+    def _read_result_expectation(self):
+            """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
+            replies read at once, instead of one round trip per amplitude. Raises on a short read."""
+
+            result = np.float64(0)
+            # cycle counter, as in read_result
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(self.BRAM_EXP_REG)
+            self._send_opcode(self.OP_MOV_T2A)
+            self._send_opcode(self.OP_READ_RAM2U)
+            self._send_opcode(self.OP_FETCH8U)
+            result = self._fetch_fx59()
+            # Q5.59 fixed -format 
+            
+            # read the counter
+            self._send_opcode(self.OP_SEND8T)
+            self._send_int64(self.BRAM_COUNTER)
+            self._send_opcode(self.OP_MOV_T2A)
+            self._send_opcode(self.OP_READ_RAM2U)
+            self._send_opcode(self.OP_FETCH8U)
+            self.counter = self._fetch_ui64()
+            self.ctime = self.counter/self.BoardFrequency
+
+            
+            return result
+           
     READ_WINDOW = 16   # amplitudes per request: 48 request bytes and 128 reply bytes fit the 256-byte UART buffer, leaving room for the 8-byte address and 8-byte counter read
     def _read_result_fast(self, n_states):
         """Fast I/O read-back: the requests for READ_WINDOW amplitudes are sent together and the
@@ -822,8 +870,7 @@ class FPGASimulator(Sim_Base):
         n_qubits: int,
         costs: CostsType | None = None,
         terms: TermsType | None = None,
-        fpga_config: dict | None = None,
-    ) -> None:
+        fpga_config: dict | None = None) -> None:
         """
         Initialize FPGA-based QAOA simulator
         
@@ -853,6 +900,12 @@ class FPGASimulator(Sim_Base):
         # Initialize driver - create instance of FPGA Driver
         self.fpga = FpgaDriver(fpga_config=self.fpga_config)
         self.connected = False
+
+        self.get_state = fpga_config.get("get_state", True)
+        if not isinstance(self.get_state, bool):
+            raise TypeError("get_state must be a bool")
+
+
 
     def _diag_from_terms(self, terms: TermsType) -> np.ndarray:
         """
@@ -901,6 +954,7 @@ class FPGASimulator(Sim_Base):
             if S:
                 k /= mp.sqrt(2 * mp.mpf(S))
                 words = [int(mp.nint(mp.mpf(float(h)) * k)) for h in H]
+
         return words, S
 
     @staticmethod
@@ -919,13 +973,9 @@ class FPGASimulator(Sim_Base):
     
     
     
-    def simulate_qaoa(
-        self,
-        gammas: ParamType,
-        betas: ParamType,
+    def simulate_qaoa(self, gammas: ParamType, betas: ParamType,              
         sv0: np.ndarray | None = None,
-        **kwargs,
-    ) -> np.ndarray:
+        **kwargs) -> np.ndarray:
 
 #       # chekc len of gamma and beta
         if len(gammas) != len(betas):
@@ -952,7 +1002,7 @@ class FPGASimulator(Sim_Base):
         # exact_words option: build the words in mpmath (H words cached, they depend only on the costs)
         words = None
         if self.fpga_config.get("exact_words", False):
-            catched = getattr(self, "_H_words_catch", None)
+            catched = getattr(self, "_H_words_cache", None)
             if catched is None or not np.array_equal(catched[0], self._hc_diag):
                 H_w, S_w = self._exact_H_words(self._hc_diag)
                 self._H_words_cache = (np.array(self._hc_diag, copy=True), H_w, S_w)
@@ -984,7 +1034,14 @@ class FPGASimulator(Sim_Base):
             
             # Read result
             t0 = time.perf_counter()
-            result = self.fpga.read_result(self.n_states)  
+            #if get_state: # normal case: expected state vectore from Board
+
+            if self.get_state:
+                result = self.fpga.read_result(self.n_states) 
+            
+            else:
+                result = self.fpga._read_result_expectation() * np.sqrt(2.0 * S)  # board sums H/sqrt(2S)
+
             self.timings["read_result"] = time.perf_counter() - t0
             return result 
         except Exception as e:
@@ -1021,6 +1078,7 @@ class FPGASimulator(Sim_Base):
         """
         if costs is None:
             costs = self._hc_diag
+
         probs = np.abs(result) ** 2
         expectation = np.sum(costs * probs)
         return -expectation if optimization_type == "max" else expectation

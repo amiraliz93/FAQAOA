@@ -15,7 +15,7 @@
 //    Inputs: CLK, RST, rbram_vd, r_data
 //    Output: ci_addr, w_data, w_req, r_req
 //===========================================================================
-
+`default_nettype none
 module control_interface#(
     //------------------------------------------------------------------------
     // CONFIGURABLE PARAMETERS
@@ -44,7 +44,7 @@ module control_interface#(
     output wire tx_en,
     output wire [HOST_DATA_WIDTH-1:0] tx_data_out,
     input  wire [HOST_DATA_WIDTH-1:0] rx_data_in,
-    input rx_dv,
+    input wire rx_dv,
     
     //------------------------------------------------------------------------
     // BRAM INTERFACE
@@ -59,9 +59,9 @@ module control_interface#(
     //------------------------------------------------------------------------
     // ADDRESS FLOW CONTROLER INTERFACE
     //------------------------------------------------------------------------
-    output [7:0] ag_addr_Param_out,
-    output [NM-1:0] ag_Param_out,
-    output ag_wen_out,
+    output wire [7:0] ag_addr_Param_out,
+    output wire [NM-1:0] ag_Param_out,
+    output wire ag_wen_out,
     //------------------------------------------------------------------------
     // Interface for testing, not core 
     //------------------------------------------------------------------------
@@ -96,9 +96,6 @@ logic [3:0] n_rPos;      // next byte position
 
 reg [3:0] fetchMaxPos;   //Max bytes to fetch (0=1 byte, 7=8 bytes)
 logic [3:0] n_fetchMaxPos;    // Next max position
-
-reg [10:0] rBRPos; // position to store the byte 
-logic [10:0] n_rBRPos; // position to store the byte  // Next BRAM transmit position
 
 
 //--------------------- Store/TX Sub-state Mchine
@@ -215,10 +212,9 @@ always_comb begin: main_StateBlock
       tf_data = '0;                        // No TX FIFO write by default
       tf_write = '0;                       // TX FIFO write disabled
       n_rPos = rPos;                      // Keep receive position
-      n_rBRPos = rBRPos;                  // Keep BRAM receive position
       
-      n_ag_Param = rT[NM-1:0];                    // BRAM write data = rT
-      n_ag_addr_Param = rA[7:0];               // BRAM write data = rT
+      n_ag_Param = '0;                    // BRAM write data = rT
+      n_ag_addr_Param = '0;               // BRAM write data = rT
       n_ag_wen = '0;
       
       // RX FIFO read request: read if (1) FIFO not empty AND (2) not in IDLE
@@ -251,7 +247,6 @@ always_comb begin: main_StateBlock
             // FETCH_WAIT: Waiting for FIFO to have data
             FETCH_WAIT: begin
                   n_rPos = rPos;     // Hold position
-                  n_rBRPos = rBRPos; // Hold BRAM position
             end
             // FETCH_GETOP: Getting operation code from FIFO
 
@@ -263,7 +258,6 @@ always_comb begin: main_StateBlock
             // Default case
             default: begin
                   n_rPos = '0;             // Reset positions
-                  n_rBRPos = '0;
             end
             endcase
       end
@@ -362,11 +356,20 @@ always_comb begin: main_StateBlock
             OP_WRITE_T2_AG: begin   // rT -> ag_Param_out, rA -> ag_addr_Param
                   n_ag_wen = 1; 
                   n_state = s_WRITE_BRAM;     // Go to BRAM write state
+                  n_ag_Param = rT[NM-1:0];                    // BRAM write data = rT
+                  n_ag_addr_Param = rA[7:0];               // BRAM write data = rT
             end
             OP_Start_Operation: begin 
                   n_ag_wen = 1;
-                  n_rA[7:0] = AG_SET_STATE;
-                  n_rA[7:0] = AG_SET_STATE;
+                  n_ag_Param = 8'h02;
+                  n_ag_addr_Param = AG_SET_STATE;
+                  n_state = s_WRITE_BRAM;     // Go to BRAM write state
+            end
+            OP_Stop_Operation: begin 
+                  n_ag_wen = 1;
+                  n_ag_Param = 8'h01;
+                  n_ag_addr_Param = AG_SET_STATE;
+                  n_state = s_WRITE_BRAM;     // Go to BRAM write state
             end
             
             // OP_READ_RAM2U: Read BRAM[rA] into rU
@@ -578,7 +581,6 @@ always @(posedge CLK) begin
             storeState <= n_storeState;  // Update store sub-state
 
             // Position counters
-            rBRPos <= n_rBRPos;
             fetchMaxPos <= n_fetchMaxPos;
             rPos <= n_rPos;
             txPos <= n_txPos;

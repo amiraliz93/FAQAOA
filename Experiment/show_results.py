@@ -97,8 +97,8 @@ def show_runs(rows):
                 "T_run_ms": t_run, "T_run_ms_sd": t_run_sd, "T_run_ms_min": 1e3 * min(values(rs, "T_run_s")),
                 "t_eval_s_mean": t_eval, "t_eval_s_sd": sd(rs, "t_eval_s"),
                 "t_load_s_mean": mean(rs, "t_load_s"), "t_exec_s_mean": mean(rs, "t_exec_s"),
-                "t_read_s_mean": mean(rs, "t_read_s"), "delta_2_max": max(values(rs, "delta_2")),
-                "delta_inf_max": max(values(rs, "delta_inf")), "approx_ratio": ratio if ratio is not None else "",
+                "t_read_s_mean": mean(rs, "t_read_s"), "delta_2_max": max(values(rs, "delta_2"), default=float("nan")),
+                "delta_inf_max": max(values(rs, "delta_inf"), default=float("nan")),
                 "expectation": mean(rs, "expectation"), "gammas": rs[0]["gammas"]}
         table.append(line)
         print(f"{sim:5}{mode:7}{graph:9}{n:>3}{p:>4}{io:>16}{len(rs):>5}  {counter:>11} {model:>6}{run_txt:>20}"

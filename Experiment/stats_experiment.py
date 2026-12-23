@@ -64,18 +64,21 @@ HERE = Path(__file__).resolve().parent
 QAOA_EXPERIMENT = HERE / "qaoa_experiment.py"
 SHOW_RESULTS = HERE / "show_results.py"
 
+
 # ---------------------------------------------------------------- settings
-PORT = "COM6"
+PORT = ""
 NOTE = ("FTDI latency timer 1 ms; board <TR5-5SGXEABN3F4513YY>; bitstream GOLDEN_TOP; "  f"run on {time.strftime('%Y-%m-%d %H:%M:%S')}")
 SIM = "fpga"            # "fpga", or "aer" (Qiskit Aer on the CPU; Max-Cut jobs only, no board needed)
 FAST_IO = True          # FPGA only: the driver's fast_io option (same commands, sent in blocks)
 EXACT_WORDS = True      # FPGA only: the driver's exact_words option (no Q3.61 scaling, raw words)#
+GET_STATE    = False    # FPGA only: True = read the statevector, False = get expectation value from Board
+uniform_init =  True 
 
-RUN_TIMING = False      # random-problem jobs are skipped with Aer anyway (for FPGA only)
+RUN_TIMING = True      # random-problem jobs are skipped with Aer anyway (for FPGA only)
 RUN_MAXCUT = False       # Max-Cut graphs: FPGA vs C++ accuracy
-RUN_ACCURACY = True    # Accuracy tests: FPGA vs C++ accuracy
+RUN_ACCURACY = False    # Accuracy tests: FPGA vs C++ accuracy
 RUN_OPTIMISE = False    # COBYLA with the FPGA in the loop
-
+REF_AER = True          # FPGA Max-Cut jobs: also get <H> from Aer on the same graph and angles
 # Max-Cut graph used by RUN_MAXCUT and RUN_OPTIMISE ("regular", "complete", "erdos" or "file")
 GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
 
@@ -83,8 +86,8 @@ GRAPH = ["--graph", "regular", "--degree", "3", "--graph-seed", "1"]
 jobs = []
 if RUN_TIMING:                                    # only for the FPGA
     # about 2.5 h with the 1 ms latency timer
-    for NQ, NP in [(4,1), (12, 32)]:
-            jobs.append(["--mode", "random", "--NQ", NQ, "--Np", NP, "--exact-words"])
+    for NQ, NP in [(6,3)]:
+            jobs.append(["--mode", "random", "--NQ", NQ, "--Np", NP])
     # earlier timing jobs:
     # for NQ in [10, 14]: for NP in [2, 8, 16, 32]: ["--mode", "random", "--NQ", NQ, "--Np", NP, "--repeats", 5]
     # ["--mode", "random", "--NQ", 16, "--Np", 1, "--repeats", 4]     (5 runs at n = 16 in total)
@@ -96,11 +99,13 @@ if RUN_MAXCUT:                                    # about 1.5 h
             jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP])
 
 if RUN_OPTIMISE:
-    for NQ in [6]: #[8, 10, 12]:
-        for NP in [1]: # [1, 2, 3]:
-            for seed in range(1, 3):
+    TARGET = 50
+    DONE = {8: 10, 10: 4, 12: 4}
+    for NQ in [8, 10, 12]: #[8, 10, 12]:
+        for NP in [1, 2, 3]: # [1, 2, 3]:
+            for seed in range(DONE[NQ] + 1, TARGET + 1):
                 jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP,
-                             "--optimise", "--budget", 20, "--seed", seed])
+                             "--optimise", "--budget", 100, "--seed", seed])
 
 if RUN_ACCURACY:
     for NQ in range(2, 16):
@@ -126,10 +131,16 @@ failed = []
 for k, job in enumerate(jobs, 1):
     print(f"\n##### run {k} of {len(jobs)}   (elapsed {(time.time() - t0) / 60:.0f} min)")
     cmd = [sys.executable, str(QAOA_EXPERIMENT), "--port", PORT, "--note", NOTE, *map(str, job)]
-    if FAST_IO and SIM == "fpga":
-        cmd.append("--fast-io")
-    if EXACT_WORDS and SIM == "fpga":
-        cmd.append("--exact-words")
+    if uniform_init:
+        cmd.extend(["--uniform_init", str(uniform_init)])
+    if SIM == "fpga":
+        cmd.extend(["--get-state", str(GET_STATE)])
+        if FAST_IO:
+            cmd.append("--fast-io")
+        if EXACT_WORDS:
+            cmd.append("--exact-words")
+        if REF_AER and job[:2] == ["--mode", "graph"]:
+                cmd.append("--ref-aer")
     if subprocess.run(cmd).returncode != 0:
         failed.append(" ".join(map(str, job)))
 
