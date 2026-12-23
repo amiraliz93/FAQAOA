@@ -116,7 +116,7 @@ class FpgaDriver:
         uniform_init =  fpga_config.get("uniform_init", True) 
         compute_main = True #fpga_config.get("compute_main", True) 
         #get_state = False # fpga_config.get("get_state", True) 
-        get_state = fpga_config.get("get_state", False)
+        get_state = fpga_config.get("get_state", True)     # was False
 
         self.uniform_init = uniform_init
         self.compute_main = compute_main
