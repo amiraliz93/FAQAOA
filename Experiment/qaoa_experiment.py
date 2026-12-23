@@ -70,14 +70,12 @@ SUMMARY_COLS = ("time,note,code_id,mode,graph,degree,graph_seed,NQ,Np,io,seed,bu
                 "best_expectation,best_approx_ratio,best_eval,wall_s,sum_t_eval_s,sum_T_run_s,sum_t_cpp_s,"
                 "t_optimiser_s,max_abs_diff_fpga_cpp,folder,sim,device,aer_version").split(",")
 
-
-
 def quiet():
     """The driver's and the objective's console messages go to driver.log (unless --verbose)."""
     return redirect_stdout(LOG) if LOG else nullcontext()
 
 
-# ---------------------------------------------------------------- 1. problem
+# ---------------------------------------------------------------- 1. problem----------------------
 def make_graph(args):
     if args.graph == "regular":
         G = nx.random_regular_graph(args.degree, args.NQ, seed=args.graph_seed)
@@ -128,9 +126,15 @@ def make_problem(args):
     u = np.random.default_rng(args.angle_seed).uniform(size=(args.Np, 2))
     return eps, svu, np.pi * u[:, 0], (np.pi / 2) * u[:, 1], G
 
+def parse_bool(value: str) -> bool:
+    value = value.lower()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    raise argparse.ArgumentTypeError("expected True or False")
 
-
-# ---------------------------------------------------------------- FP64 C++ reference (qaoa_sim.cpp)
+# ------------------------------------------- FP64 C++ reference (qaoa_sim.cpp)-------------
 def build_cpp():
     """Compile qaoa_sim.cpp if the executable is missing or older than the source; returns its path."""
     exe = os.path.join(FPGA_DIR, "qaoa_sim.exe" if os.name == "nt" else "qaoa_sim")
@@ -166,7 +170,7 @@ def cpp_reference(sv0, H_scaled, gamma_scaled, cosb, sinb, workdir=".", quiet=Fa
     return raw[:NS] + 1j * raw[NS:], dt
 
 
-# ---------------------------------------------------------------- 2. evaluation
+# ---------------------------------------------------------------- 2. evaluation---------------------
 def make_evaluator(args, G, eps, sv0):
     """Builds the objective with get_qaoa_objective and returns (objective, evaluate), where
     evaluate(gammas, betas) -> (value, state, times). value is what the optimiser minimises
@@ -231,13 +235,28 @@ def cpp(eps, sv0, gammas, betas, folder, scaled):
         H, g = eps, np.asarray(gammas) / (2 * np.pi)
     return cpp_reference(sv0, H, g, np.cos(betas), np.sin(betas), workdir=folder, quiet=True)
 
-def aer_expectation(G, gammas, betas, folder):
-    """<cut> from Qiskit Aer, same graph and angles (FPGA convention, so gamma_Q = -2*gamma)."""
+def aer_reference(G, folder):
+    """Returns E_aer(gammas, betas) -> (<cut>, t_aer): Qiskit Aer on the same graph and angles
+    (FPGA convention, so gamma_Q = -2*gamma). t_aer = Aer end-to-end time of one evaluation, timed
+    like the FPGA's t_eval_s (build circuit, bind, transpile, run, state back, <H>). Setting up the
+    objective here is not timed, as for the FPGA."""
     obj = get_qaoa_objective(G=G, simulator="qiskit", parameterization="gamma beta")
-    with chdir(folder), quiet():        # keeps Aer's statistics.txt block out of results/simple
-        return -float(obj(-2 * np.asarray(gammas), np.asarray(betas)))
 
-# ---------------------------------------------------------------- 3. results
+    def E_aer(gammas, betas):
+        t0 = time.perf_counter()
+        with chdir(folder), quiet():    # keeps Aer's statistics.txt block out of results/simple
+            E = -float(obj(-2 * np.asarray(gammas), np.asarray(betas)))
+        return E, time.perf_counter() - t0
+    return E_aer
+
+
+def aer_expectation(G, gammas, betas, folder):
+    """(<cut>, t_aer) for single_runs: one untimed warm-up call, then one timed call."""
+    E_aer = aer_reference(G, folder)
+    E_aer(gammas, betas)                # warm-up (the first call is slower)
+    return E_aer(gammas, betas)
+
+# ---------------------------------------------------------------- 3. results-----------------------
 def compare(state, ref, eps, maxcut, E):
     """E = the simulator's <H> (board scalar with --get-state False, else from its state)."""
     E_cpp = float(np.dot(eps, np.abs(ref) ** 2))
@@ -325,8 +344,9 @@ def single_runs(args, evaluate, eps, sv0, gammas, betas, G, folder):
     n, p, maxcut, aer = len(eps).bit_length() - 1, len(gammas), G is not None, args.sim == "aer"
     ref, _ = cpp(eps, sv0, gammas, betas, folder, scaled=(args.sim == "fpga"))
     # NEW: Aer <cut> on the same graph and angles, once per job (it does not change between repeats)
-    E_aer = (aer_expectation(G, gammas, betas, folder)
+    E_aer, t_aer = (aer_expectation(G, gammas, betas, folder)
              if getattr(args, "ref_aer", False) and maxcut and not aer else "")
+    
     if aer:
         with chdir(folder):                 # one untimed warm-up call (the first call is slower);
             evaluate(gammas, betas)         # its statistics.txt block goes to the run folder
@@ -334,7 +354,7 @@ def single_runs(args, evaluate, eps, sv0, gammas, betas, G, folder):
         value, state, tm = evaluate(gammas, betas)
         E = -value if maxcut else value                 # Max-Cut objective is -<cut>
         row = row_start(args, n, p)
-        row.update(repeat=r, expectation_aer=E_aer,     # CHANGED: expectation_aer added
+        row.update(repeat=r, expectation_aer=E_aer, t_aer_s=t_aer,     # CHANGED: expectation_aer added
                    **tm, **compare(state, ref, eps, maxcut, E), gammas=[float(g) for g in gammas],
                    betas=[float(b) for b in betas], folder=folder.name)
         append_csv(OUT / "runs.csv", row, RUN_COLS)
@@ -363,12 +383,16 @@ def single_runs(args, evaluate, eps, sv0, gammas, betas, G, folder):
              edges=np.array(list(G.edges())) if maxcut else np.zeros((0, 2)), **words)
     
 
-def optimise(args, evaluate, eps, sv0, maxcut, folder):
+def optimise(args, evaluate, eps, sv0, G, folder):
     """COBYLA (as in q2test.py) with the FPGA or Aer doing every evaluation; each point is also
-    computed on the C++ reference to show both give the same energy."""
-    n, p = len(eps).bit_length() - 1, args.Np
+    computed on the C++ reference to show both give the same energy. With --ref-aer (FPGA Max-Cut),
+    each point is also run on Aer, as a reference only: COBYLA still sees the FPGA value alone."""
+    n, p, maxcut = len(eps).bit_length() - 1, args.Np, G is not None
     rng = np.random.default_rng(args.seed)
     x0 = np.concatenate([rng.uniform(0, np.pi, p), rng.uniform(0, np.pi / 2, p)])
+    E_aer = aer_reference(G, folder) if args.ref_aer and maxcut and args.sim == "fpga" else None
+    if E_aer:
+        E_aer(x0[:p], x0[p:])           # untimed warm-up, so t_aer_s of evaluation 0 is not a cold call
     log = []
     t_start = time.perf_counter()
 
@@ -377,43 +401,48 @@ def optimise(args, evaluate, eps, sv0, maxcut, folder):
         E = -value if maxcut else value                 # Max-Cut objective is -<cut>
         ref, t_cpp = cpp(eps, sv0, x[:p], x[p:], folder, scaled=(args.sim == "fpga"))
         E_cpp = float(np.dot(eps, np.abs(ref) ** 2))
+        aer = {}
+        if E_aer:                                       # same point on Aer (outside the timed evaluate)
+            e, t_aer = E_aer(x[:p], x[p:])
+            aer = {"expectation_aer": e, "abs_diff_aer": abs(E - e), "t_aer_s": t_aer}
         row = row_start(args, n, p)
         row.update(seed=args.seed, eval=len(log), **tm, t_cpp_s=t_cpp, expectation=E,
-                   expectation_cpp=E_cpp, abs_diff=abs(E - E_cpp), approx_ratio=E / eps.max() if maxcut else "",
+                   expectation_cpp=E_cpp, abs_diff=abs(E - E_cpp), **aer,
+                   approx_ratio=E / eps.max() if maxcut else "",
                    gammas=[float(g) for g in x[:p]], betas=[float(b) for b in x[p:]])
         append_csv(OUT / "optimise.csv", row, OPT_COLS)
         log.append(row)
         if len(log) == 1 or len(log) % 10 == 0:                     # progress every 10 evaluations
-            print(f"  eval {len(log):3d}: <cost> = {E:.6f} (C++ {E_cpp:.6f}), {row['t_eval_s']:.2f} s")
+            aer_txt = f", Aer {aer['expectation_aer']:.6f}" if aer else ""
+            print(f"  eval {len(log):3d}: <cost> = {E:.6f} (C++ {E_cpp:.6f}{aer_txt}), {row['t_eval_s']:.2f} s")
         return value
 
     res = minimize(objective, x0, method="COBYLA", options={"maxiter": args.budget})
     wall = time.perf_counter() - t_start
     best = (max if maxcut else min)(log, key=lambda r: r["expectation"])
     sum_eval, sum_cpp = sum(r["t_eval_s"] for r in log), sum(r["t_cpp_s"] for r in log)
+    sum_aer = sum(r.get("t_aer_s", 0.0) for r in log)
     summary = row_start(args, n, p)
     summary.update(seed=args.seed, budget=args.budget, nfev=len(log), message=str(res.message),
                    best_expectation=best["expectation"], best_approx_ratio=best["approx_ratio"],
                    best_eval=best["eval"], wall_s=wall, sum_t_eval_s=sum_eval,
                    sum_T_run_s=sum(r["T_run_s"] for r in log), sum_t_cpp_s=sum_cpp,
-                   t_optimiser_s=wall - sum_eval - sum_cpp,          # time spent in COBYLA itself
-                   max_abs_diff_fpga_cpp=max(r["abs_diff"] for r in log), folder=folder.name)
+                   sum_t_aer_s=sum_aer if E_aer else "",
+                   t_optimiser_s=wall - sum_eval - sum_cpp - sum_aer,  # time spent in COBYLA itself
+                   max_abs_diff_fpga_cpp=max(r["abs_diff"] for r in log),
+                   max_abs_diff_fpga_aer=max(r["abs_diff_aer"] for r in log) if E_aer else "",
+                   folder=folder.name)
     append_csv(OUT / "optimise_summary.csv", summary, SUMMARY_COLS)
     ratio = f", approximation ratio {best['approx_ratio']:.4f}" if maxcut else ""
     print(f"  done: {len(log)} evaluations in {wall / 60:.1f} min; best <cost> = {best['expectation']:.6f}"
           f" at evaluation {best['eval'] + 1}{ratio}")
     print(f"        {args.sim.upper()} and C++ agree to {summary['max_abs_diff_fpga_cpp']:.1e} at every point; "
           f"time in COBYLA itself {summary['t_optimiser_s']:.2f} s")
+    if E_aer:
+        print(f"        FPGA and Aer agree to {summary['max_abs_diff_fpga_aer']:.1e} at every point; "
+              f"Aer reference took {sum_aer:.2f} s in total")
 
 
-
-def parse_bool(value: str) -> bool:
-    value = value.lower()
-    if value == "true":
-        return True
-    if value == "false":
-        return False
-    raise argparse.ArgumentTypeError("expected True or False")
 
 
 # ---------------------------------------------------------------- 5. main

@@ -112,7 +112,7 @@ class FpgaDriver:
         port = fpga_config.get("port")
         baudrate = fpga_config.get("baudrate", 115200) 
         timeout = fpga_config.get("timeout", 1) 
-        RTL_file_path = fpga_config.get("RTL_file_path", "all_test_cmd.sv") 
+        RTL_file_path = fpga_config.get("RTL_file_path", os.path.join(FPGA_DIR, "NTU_FPGA", "all_test_cmd.sv")) 
         uniform_init =  fpga_config.get("uniform_init", True) 
         compute_main = True #fpga_config.get("compute_main", True) 
         #get_state = False # fpga_config.get("get_state", True) 
@@ -1002,7 +1002,7 @@ class FPGASimulator(Sim_Base):
         # exact_words option: build the words in mpmath (H words cached, they depend only on the costs)
         words = None
         if self.fpga_config.get("exact_words", False):
-            catched = getattr(self, "_H_words_catch", None)
+            catched = getattr(self, "_H_words_cache", None)
             if catched is None or not np.array_equal(catched[0], self._hc_diag):
                 H_w, S_w = self._exact_H_words(self._hc_diag)
                 self._H_words_cache = (np.array(self._hc_diag, copy=True), H_w, S_w)

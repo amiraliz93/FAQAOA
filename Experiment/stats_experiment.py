@@ -99,9 +99,11 @@ if RUN_MAXCUT:                                    # about 1.5 h
             jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP])
 
 if RUN_OPTIMISE:
-    for NQ in [6, 10, 12]: #[8, 10, 12]:
+    TARGET = 50
+    DONE = {8: 10, 10: 4, 12: 4}
+    for NQ in [8, 10, 12]: #[8, 10, 12]:
         for NP in [1, 2, 3]: # [1, 2, 3]:
-            for seed in range(1, 100):
+            for seed in range(DONE[NQ] + 1, TARGET + 1):
                 jobs.append(["--mode", "graph", *GRAPH, "--NQ", NQ, "--Np", NP,
                              "--optimise", "--budget", 100, "--seed", seed])
 
