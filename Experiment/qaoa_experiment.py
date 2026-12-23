@@ -64,11 +64,11 @@ RUN_COLS = ("time,note,code_id,mode,graph,degree,graph_seed,NQ,Np,io,repeat,coun
             "t_exec_s,t_read_s,t_eval_s,t_io_s,model_cycles,delta_2,delta_inf,mae,expectation,"
             "expectation_cpp,abs_diff,err_norm,expectation_aer,t_aer_s,approx_ratio,p_best_cut,gammas,betas,folder,sim,device,aer_version").split(",")
 OPT_COLS = ("time,note,code_id,mode,graph,degree,graph_seed,NQ,Np,io,seed,eval,counter,T_run_s,t_load_s,"
-            "t_exec_s,t_read_s,t_eval_s,t_io_s,t_cpp_s,expectation,expectation_cpp,abs_diff,expectation_aer,abs_diff_aer, t_aer_s,approx_ratio,"
+            "t_exec_s,t_read_s,t_eval_s,t_io_s,t_cpp_s,expectation,expectation_cpp,abs_diff,expectation_aer,abs_diff_aer,t_aer_s,approx_ratio,"
             "gammas,betas,sim,device,aer_version").split(",")
 SUMMARY_COLS = ("time,note,code_id,mode,graph,degree,graph_seed,NQ,Np,io,seed,budget,nfev,message,"
                 "best_expectation,best_approx_ratio,best_eval,wall_s,sum_t_eval_s,sum_T_run_s,sum_t_cpp_s,sum_t_aer_s,"
-                "t_optimiser_s,max_abs_diff_fpga_cpp,folder,sim,device,aer_version").split(",")
+                "t_optimiser_s,max_abs_diff_fpga_cpp,max_abs_diff_fpga_aer,folder,sim,device,aer_version").split(",")
 
 def quiet():
     """The driver's and the objective's console messages go to driver.log (unless --verbose)."""
